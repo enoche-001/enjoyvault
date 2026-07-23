@@ -1,0 +1,131 @@
+// Shared Firebase initialization for the vault app.
+// Loaded as a module by every page: import { auth, db, IMGBB_API_KEY } from './firebase-config.js'
+
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+import {
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager
+} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyC-mgFHlVaGXdD7ueyghDA3sBA1nHyNtO4",
+  authDomain: "enjoy-a73a8.firebaseapp.com",
+  projectId: "enjoy-a73a8",
+  storageBucket: "enjoy-a73a8.firebasestorage.app",
+  messagingSenderId: "468341987336",
+  appId: "1:468341987336:web:0940d335b5b572465999bd"
+};
+
+export const app = initializeApp(firebaseConfig);
+export const auth = getAuth(app);
+
+// Persistent local cache (IndexedDB): entries already seen load instantly from
+// disk on the next visit instead of waiting on a fresh network round-trip, and
+// still stay live-updated via onSnapshot once the network catches up. Works
+// across multiple tabs of the same browser.
+export const db = initializeFirestore(app, {
+  localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
+});
+
+// Your ImgBB API key — used to upload photos and get back a hosted URL.
+export const IMGBB_API_KEY = "e77f866b202faec034d5307eae323cf6";
+
+// Compresses an image file in-browser before upload (keeps ImgBB uploads small & fast).
+export function compressImage(file, maxDim = 1400, quality = 0.75) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const reader = new FileReader();
+    reader.onload = (e) => { img.src = e.target.result; };
+    reader.onerror = reject;
+    img.onload = () => {
+      let { width, height } = img;
+      if (width > height && width > maxDim) { height *= maxDim / width; width = maxDim; }
+      else if (height > maxDim) { width *= maxDim / height; height = maxDim; }
+      const canvas = document.createElement('canvas');
+      canvas.width = width; canvas.height = height;
+      canvas.getContext('2d').drawImage(img, 0, 0, width, height);
+      canvas.toBlob((blob) => resolve(blob), 'image/jpeg', quality);
+    };
+    img.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+// Uploads a (compressed) image blob to ImgBB and returns both the full-size
+// hosted URL and a small thumbnail URL. The thumbnail is what the feed grid
+// actually loads (tiny + fast); the full URL is only fetched when a photo is
+// opened in the full-screen viewer. This is the single biggest lever for
+// keeping the feed under ~2s: a 40-photo feed of thumbnails is a fraction of
+// the bytes of 40 full-size images.
+export async function uploadToImgBB(blob) {
+  const formData = new FormData();
+  formData.append('image', blob);
+  const res = await fetch(`https://api.imgbb.com/1/upload?key=${IMGBB_API_KEY}`, {
+    method: 'POST',
+    body: formData
+  });
+  const data = await res.json();
+  if (!data.success) throw new Error('ImgBB upload failed');
+  const d = data.data;
+  return {
+    url: d.url,
+    // ImgBB returns a pre-generated thumb (and sometimes a medium) for any
+    // image big enough to need one; fall back to the full url for small ones.
+    thumbUrl: (d.thumb && d.thumb.url) || (d.medium && d.medium.url) || d.url
+  };
+}
+
+// Generates a random URL-safe token for share links.
+export function generateToken(length = 24) {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  let out = '';
+  const arr = new Uint32Array(length);
+  crypto.getRandomValues(arr);
+  for (let i = 0; i < length; i++) out += chars[arr[i] % chars.length];
+  return out;
+}
+
+// =====================================================================
+// Admin login (password-only, no email)
+// =====================================================================
+// Change this to whatever you want your login password to be. This is
+// the ONLY place in the code where it lives.
+//
+// IMPORTANT: if you change this, you must also update the matching hash
+// stored in Firestore at config/security (see SETUP.md) — the two have
+// to match or login will stop working. There's a helper at the bottom
+// of index.html's console instructions for regenerating that hash.
+export const ADMIN_PASSWORD = "change-me-now";
+
+// Turns a password into a SHA-256 hex hash using the browser's built-in
+// Web Crypto API (no library needed). Used so the real password is never
+// sent to Firestore — only proof that you know it.
+export async function hashPassword(pw) {
+  const enc = new TextEncoder().encode(pw);
+  const buf = await crypto.subtle.digest('SHA-256', enc);
+  return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+// Every page (login, dashboard, guest) needs an anonymous Firebase Auth
+// session for Firestore's rules to allow any read/write at all — this
+// resolves once that session exists, signing in if needed.
+export function ensureAnonAuth() {
+  return new Promise((resolve, reject) => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      unsub();
+      if (user) { resolve(user); return; }
+      signInAnonymously(auth).then(cred => resolve(cred.user)).catch(reject);
+    });
+  });
+}
+
+// Local flag so the dashboard/login pages know this device already proved
+// the password without re-checking Firestore on every page load. This is
+// just a UX shortcut — the real gate for reads/writes is the adminSessions
+// document checked by the Firestore rules.
+const ADMIN_FLAG_KEY = 'enjoyVault_admin_v1';
+export function setAdminSession() { localStorage.setItem(ADMIN_FLAG_KEY, '1'); }
+export function isAdminSession() { return localStorage.getItem(ADMIN_FLAG_KEY) === '1'; }
+export function clearAdminSession() { localStorage.removeItem(ADMIN_FLAG_KEY); }

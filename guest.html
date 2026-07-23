@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1">
+<title>#ENJOY Vault</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="preconnect" href="https://firestore.googleapis.com">
+<link rel="preconnect" href="https://www.gstatic.com">
+<link rel="preconnect" href="https://i.ibb.co">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,600;1,500&family=Manrope:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="style.css">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="theme-color" content="#111111">
+<script>if ('serviceWorker' in navigator) { navigator.serviceWorker.register('sw.js').catch(() => {}); }</script>
+</head>
+<body>
+<div class="screen">
+  <div class="guest-banner">You're viewing a shared link · expires 24h after it was created</div>
+  <div class="topbar">
+    <div class="brand">#ENJOY Vault</div>
+  </div>
+  <div class="feed" id="feed">
+    <div class="card skeleton-block"></div>
+    <div class="card skeleton-block"></div>
+    <div class="card skeleton-block"></div>
+  </div>
+</div>
+
+<script type="module">
+import { db, ensureAnonAuth } from './firebase-config.js';
+import {
+  doc, getDoc, setDoc, collection, query, where, orderBy, onSnapshot, Timestamp
+} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+const params = new URLSearchParams(window.location.search);
+const token = params.get('token');
+const feed = document.getElementById('feed');
+const PAGE_SIZE = 18; // cap what's actually rendered/loaded at once, same reasoning as the dashboard
+let renderLimit = PAGE_SIZE;
+let legacyPhotos = [];   // flattened, normalized photo cards from 'entries'
+let albumPhotos = [];    // flattened, normalized photo cards from 'albums' (privacy == 'open' only)
+
+// Flatten one legacy entry doc into a single photo card.
+function flattenLegacy(d) {
+  const data = d.data();
+  return { date: data.date, caption: data.caption, imageUrl: data.thumbUrl || data.imageUrl };
+}
+// Flatten one open album doc into N photo cards (one per photo).
+function flattenAlbum(d) {
+  const data = d.data();
+  const photos = Array.isArray(data.photos) ? data.photos : [];
+  return photos.map(p => ({ date: data.date, caption: data.caption, imageUrl: p.thumbUrl || p.url }));
+}
+
+const ICON_CAMERA = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5A1.5 1.5 0 0 1 5.5 7h2.2l1-1.6A1.5 1.5 0 0 1 10 4.6h4a1.5 1.5 0 0 1 1.3.8l1 1.6h2.2A1.5 1.5 0 0 1 20 8.5v9A1.5 1.5 0 0 1 18.5 19h-13A1.5 1.5 0 0 1 4 17.5z"/><circle cx="12" cy="12.5" r="3.4"/></svg>`;
+const ICON_HOURGLASS = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12M6 21h12M7 3c0 5 5 6.5 5 9s-5 4-5 9M17 3c0 5-5 6.5-5 9s5 4 5 9"/></svg>`;
+
+if (!token) {
+  showExpired("This link isn't valid.");
+} else {
+  ensureAnonAuth()
+    .then(validateAndLoad)
+    .catch(() => showExpired("Couldn't verify this link — try again."));
+}
+
+async function validateAndLoad(user) {
+  try {
+    const linkSnap = await getDoc(doc(db, 'shareLinks', token));
+    if (!linkSnap.exists()) { showExpired("This link has expired or doesn't exist."); return; }
+
+    const data = linkSnap.data();
+    const expiresAt = data.expiresAt.toDate();
+    if (expiresAt.getTime() < Date.now()) { showExpired("This link has expired."); return; }
+
+    // Register this anonymous session as a valid guest until the same expiry
+    await setDoc(doc(db, 'guestSessions', user.uid), { expiresAt: data.expiresAt });
+
+    loadFeed();
+  } catch (err) {
+    showExpired("This link has expired or access could not be verified.");
+  }
+}
+
+function loadFeed() {
+  const legacyQ = query(collection(db, 'entries'), where('isLocked', '==', false), orderBy('date', 'desc'));
+  onSnapshot(legacyQ, (snap) => {
+    legacyPhotos = [];
+    snap.forEach(d => legacyPhotos.push(flattenLegacy(d)));
+    renderGuestFeed();
+  }, (err) => { console.error('Guest feed query failed:', err.code, err.message); showFeedError(err); });
+
+  const albumQ = query(collection(db, 'albums'), where('privacy', '==', 'open'), orderBy('date', 'desc'));
+  onSnapshot(albumQ, (snap) => {
+    albumPhotos = [];
+    snap.forEach(d => albumPhotos.push(...flattenAlbum(d)));
+    renderGuestFeed();
+  }, (err) => { console.error('Guest album query failed:', err.code, err.message); showFeedError(err); });
+}
+
+function renderGuestFeed() {
+  const all = [...legacyPhotos, ...albumPhotos].sort((a, b) => {
+    const at = a.date ? a.date.toDate().getTime() : 0;
+    const bt = b.date ? b.date.toDate().getTime() : 0;
+    return bt - at;
+  });
+
+  feed.innerHTML = '';
+  if (all.length === 0) {
+    feed.innerHTML = `<div class="empty-state"><div class="glyph">${ICON_CAMERA}</div>Nothing to show yet.</div>`;
+    return;
+  }
+
+  const shown = all.slice(0, renderLimit);
+  let lastDateStr = '';
+  shown.forEach(entry => {
+    const dt = entry.date ? entry.date.toDate() : new Date();
+    const dateStr = dt.toLocaleDateString(undefined, { year: 'numeric', month: 'long' });
+    if (dateStr !== lastDateStr) {
+      const h = document.createElement('div');
+      h.className = 'date-heading';
+      h.textContent = dateStr;
+      feed.appendChild(h);
+      lastDateStr = dateStr;
+    }
+    const card = document.createElement('div');
+    card.className = 'card img-loading';
+    card.innerHTML = `<img src="${entry.imageUrl}" loading="lazy" decoding="async"><div class="caption-overlay">${entry.caption || ''}</div>`;
+    const imgEl = card.querySelector('img');
+    const clearSkeleton = () => { card.classList.remove('img-loading'); card.classList.add('loaded'); };
+    if (imgEl.complete) clearSkeleton();
+    else {
+      imgEl.addEventListener('load', clearSkeleton, { once: true });
+      imgEl.addEventListener('error', clearSkeleton, { once: true });
+    }
+    feed.appendChild(card);
+  });
+
+  if (all.length > shown.length) {
+    const wrap = document.createElement('div');
+    wrap.className = 'load-more-wrap';
+    const btn = document.createElement('button');
+    btn.className = 'btn-load-more';
+    btn.textContent = `Load more (${all.length - shown.length} left)`;
+    btn.onclick = () => { renderLimit += PAGE_SIZE; renderGuestFeed(); };
+    wrap.appendChild(btn);
+    feed.appendChild(wrap);
+    const io = new IntersectionObserver((changes) => {
+      if (changes[0].isIntersecting) { io.disconnect(); renderLimit += PAGE_SIZE; renderGuestFeed(); }
+    }, { rootMargin: '600px' });
+    io.observe(wrap);
+  }
+}
+
+function showExpired(msg) {
+  feed.innerHTML = `<div class="expired-box"><div class="glyph">${ICON_HOURGLASS}</div><h3>${msg}</h3><p style="color:var(--muted);">Ask for a new link.</p></div>`;
+}
+
+function showFeedError(err) {
+  const isIndexError = err && err.code === 'failed-precondition';
+  const msg = isIndexError
+    ? "This link is valid, but the photo feed can't load yet."
+    : "Couldn't load photos right now.";
+  const hint = isIndexError
+    ? "A required Firestore index hasn't been created. Open the browser console on this page — Firebase prints a link there to auto-create it in one click."
+    : "Check your connection and try again.";
+  feed.innerHTML = `<div class="expired-box"><div class="glyph">${ICON_HOURGLASS}</div><h3>${msg}</h3><p style="color:var(--muted);">${hint}</p></div>`;
+}
+</script>
+</body>
+</html>
