@@ -17,6 +17,7 @@
 }
 
 *{ box-sizing:border-box; }
+html{ -webkit-text-size-adjust:100%; text-size-adjust:100%; }
 html,body{ height:100%; }
 body{
   margin:0;
@@ -61,7 +62,6 @@ textarea{ resize:vertical; }
 /* Visually mask passcode/passkey digits without using type="password" —
    keeps Chrome's save-password / autofill suggestion UI from ever triggering
    on these fields, since that only activates on real password inputs. */
-.masked-numeric{ -webkit-text-security: disc; text-security: disc; }
 
 /* Wrapper for any masked password/passcode field + its show/hide toggle */
 .pw-field{ position:relative; }
