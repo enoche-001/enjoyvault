@@ -4,7 +4,7 @@
 // Firestore's own persistentLocalCache (see firebase-config.js) — this only
 // handles the static files that make up the app's UI.
 
-const CACHE_NAME = 'enjoy-vault-shell-v5';
+const CACHE_NAME = 'enjoy-vault-shell-v6';
 const SHELL_FILES = [
   'index.html',
   'dashboard.html',

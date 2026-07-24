@@ -126,6 +126,35 @@ export function ensureAnonAuth() {
 // just a UX shortcut — the real gate for reads/writes is the adminSessions
 // document checked by the Firestore rules.
 const ADMIN_FLAG_KEY = 'enjoyVault_admin_v1';
-export function setAdminSession() { localStorage.setItem(ADMIN_FLAG_KEY, '1'); }
-export function isAdminSession() { return localStorage.getItem(ADMIN_FLAG_KEY) === '1'; }
-export function clearAdminSession() { localStorage.removeItem(ADMIN_FLAG_KEY); }
+const HIDDEN_AT_KEY = 'enjoyVault_hiddenAt_v1';
+const LOCK_AFTER_MS = 20000; // re-ask for passkey after 20s in the background
+
+// sessionStorage (not localStorage) on purpose: it survives a page refresh
+// within the same tab/app instance, but is cleared once the tab/app is
+// actually closed. On top of that, HIDDEN_AT_KEY tracks when the app was
+// last sent to the background (see markAppHidden, wired up via
+// visibilitychange in dashboard.html) so a short app-switch doesn't log
+// you out, but stepping away for 20+ seconds does.
+export function setAdminSession() {
+  sessionStorage.setItem(ADMIN_FLAG_KEY, '1');
+  sessionStorage.removeItem(HIDDEN_AT_KEY);
+}
+export function isAdminSession() {
+  const hiddenAt = sessionStorage.getItem(HIDDEN_AT_KEY);
+  if (hiddenAt && Date.now() - Number(hiddenAt) > LOCK_AFTER_MS) {
+    clearAdminSession();
+    return false;
+  }
+  return sessionStorage.getItem(ADMIN_FLAG_KEY) === '1';
+}
+export function clearAdminSession() {
+  sessionStorage.removeItem(ADMIN_FLAG_KEY);
+  sessionStorage.removeItem(HIDDEN_AT_KEY);
+}
+// Call when the page/app goes into the background (tab switch, app
+// minimized, screen locked). Does nothing if not currently logged in.
+export function markAppHidden() {
+  if (sessionStorage.getItem(ADMIN_FLAG_KEY) === '1') {
+    sessionStorage.setItem(HIDDEN_AT_KEY, String(Date.now()));
+  }
+}

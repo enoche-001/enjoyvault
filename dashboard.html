@@ -169,7 +169,7 @@
 
 
 <script type="module">
-import { auth, db, compressImage, uploadToImgBB, generateToken, ensureAnonAuth, isAdminSession, clearAdminSession } from './firebase-config.js';
+import { auth, db, compressImage, uploadToImgBB, generateToken, ensureAnonAuth, isAdminSession, clearAdminSession, markAppHidden } from './firebase-config.js';
 import { signOut } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 import {
   collection, addDoc, doc, getDoc, setDoc, updateDoc, deleteDoc, query, orderBy, onSnapshot, serverTimestamp, Timestamp
@@ -250,6 +250,19 @@ document.getElementById('logoutBtn').onclick = () => {
   clearAdminSession();
   signOut(auth).finally(() => window.location.href = 'index.html');
 };
+
+// ---------- Re-lock after 20s in the background ----------
+// Covers PWA backgrounding on Android/iOS where the page isn't unloaded:
+// mark the moment we're hidden, and the moment we're visible again, check
+// whether that gap crossed the timeout. isAdminSession() does the actual
+// expiry check and clears the flag if it's stale.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    markAppHidden();
+  } else if (!isAdminSession()) {
+    window.location.href = 'index.html';
+  }
+});
 
 // ---------- Show/hide toggle for any masked passcode field ----------
 document.querySelectorAll('[data-pw-toggle]').forEach(btn => {
