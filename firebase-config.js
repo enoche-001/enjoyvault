@@ -97,7 +97,7 @@ export function generateToken(length = 24) {
 // stored in Firestore at config/security (see SETUP.md) — the two have
 // to match or login will stop working. There's a helper at the bottom
 // of index.html's console instructions for regenerating that hash.
-export const ADMIN_PASSWORD = "1111";
+export const ADMIN_PASSWORD = "0602";
 
 // Turns a password into a SHA-256 hex hash using the browser's built-in
 // Web Crypto API (no library needed). Used so the real password is never
