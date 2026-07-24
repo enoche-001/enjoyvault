@@ -112,6 +112,12 @@ input[type=checkbox]:checked::after{
 .btn-ghost{ background:transparent; color:var(--black); border:1px solid var(--line); }
 .error-msg{ color:var(--black); font-size:13px; margin-top:10px; min-height:16px; font-weight:600; }
 
+.upload-progress-wrap{ margin-top:10px; }
+.upload-progress-wrap.hidden{ display:none; }
+.upload-progress-track{ width:100%; height:6px; border-radius:3px; background:#e5e5e5; overflow:hidden; }
+.upload-progress-fill{ height:100%; width:0%; background:var(--black); transition:width 0.25s ease; }
+.upload-progress-label{ font-size:12px; color:var(--muted); margin-top:6px; }
+
 /* Header / nav */
 .topbar{
   position:sticky; top:0; z-index:5; display:flex; align-items:center; justify-content:space-between;

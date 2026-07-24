@@ -67,7 +67,10 @@ export async function uploadToImgBB(blob) {
     body: formData
   });
   const data = await res.json();
-  if (!data.success) throw new Error('ImgBB upload failed');
+  if (!data.success) {
+    const msg = (data.error && data.error.message) || `HTTP ${res.status}`;
+    throw new Error(`ImgBB: ${msg}`);
+  }
   const d = data.data;
   return {
     url: d.url,
@@ -77,7 +80,11 @@ export async function uploadToImgBB(blob) {
   };
 }
 
-// Generates a random URL-safe token for share links.
+// Small delay helper — used to space out back-to-back ImgBB uploads so a
+// big batch doesn't trip its per-minute rate limit.
+export function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
 export function generateToken(length = 24) {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
   let out = '';

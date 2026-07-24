@@ -85,6 +85,10 @@
       </div>
       <div class="privacy-hint" id="privacyHint">Open — visible on guest links, no passcode needed in the dashboard.</div>
     </div>
+    <div class="upload-progress-wrap hidden" id="uploadProgressWrap">
+      <div class="upload-progress-track"><div class="upload-progress-fill" id="uploadProgressFill"></div></div>
+      <div class="upload-progress-label" id="uploadProgressLabel"></div>
+    </div>
     <button class="btn btn-primary" id="submitUpload">Save memory</button>
     <div class="error-msg" id="uploadError"></div>
   </div>
@@ -169,7 +173,7 @@
 
 
 <script type="module">
-import { auth, db, compressImage, uploadToImgBB, generateToken, ensureAnonAuth, isAdminSession, clearAdminSession, markAppHidden } from './firebase-config.js';
+import { auth, db, compressImage, uploadToImgBB, generateToken, ensureAnonAuth, isAdminSession, clearAdminSession, markAppHidden, sleep } from './firebase-config.js';
 import { signOut } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 import {
   collection, addDoc, doc, getDoc, setDoc, updateDoc, deleteDoc, query, orderBy, onSnapshot, serverTimestamp, Timestamp
@@ -483,19 +487,50 @@ document.getElementById('submitUpload').onclick = async () => {
   // one per photo.
   const photos = [];
   let failCount = 0;
+  let lastUploadError = null;
+
+  // Total size of the raw (uncompressed) selection decides how careful we
+  // need to be. ImgBB doesn't publish a per-batch size cap, but it does
+  // rate-limit requests per minute — the bigger the batch, the more likely
+  // back-to-back requests trip that, which is what caused "only 1 of 4
+  // uploads" earlier.
+  const totalMB = files.reduce((sum, f) => sum + f.size, 0) / (1024 * 1024);
+
+  // >32MB total: space uploads out more so we don't burst past the rate
+  // limit. Small batches still get a short gap since even 4 files could
+  // clip it back-to-back.
+  const delayMs = totalMB > 32 ? 900 : 350;
+  // >100MB total: compress harder (smaller max dimension, lower quality)
+  // so each request is faster and lighter on a mobile connection.
+  const [maxDim, quality] = totalMB > 100 ? [1000, 0.6] : [1400, 0.75];
+
+  const progressWrap = document.getElementById('uploadProgressWrap');
+  const progressFill = document.getElementById('uploadProgressFill');
+  const progressLabel = document.getElementById('uploadProgressLabel');
+  progressWrap.classList.remove('hidden');
+  progressFill.style.width = '0%';
+
   for (let i = 0; i < files.length; i++) {
     btn.textContent = files.length > 1 ? `Uploading ${i + 1} of ${files.length}…` : 'Uploading…';
+    progressLabel.textContent = `${i + 1} of ${files.length} photos`;
     try {
-      const compressed = await compressImage(files[i]);
+      const compressed = await compressImage(files[i], maxDim, quality);
       const { url, thumbUrl } = await uploadToImgBB(compressed);
       photos.push({ url, thumbUrl });
     } catch (err) {
       failCount++;
+      console.error('Photo upload failed:', files[i].name, err);
+      lastUploadError = err;
     }
+    progressFill.style.width = `${Math.round(((i + 1) / files.length) * 100)}%`;
+    if (i < files.length - 1) await sleep(delayMs);
   }
 
+  progressWrap.classList.add('hidden');
+
   if (photos.length === 0) {
-    errEl.textContent = 'Upload failed — check your connection and try again.';
+    const reason = lastUploadError ? (lastUploadError.message || String(lastUploadError)) : 'unknown error';
+    errEl.textContent = `Upload failed — ${reason}`;
     btn.disabled = false; btn.textContent = 'Save memory';
     return;
   }
