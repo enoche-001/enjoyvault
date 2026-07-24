@@ -30,26 +30,6 @@
   </div>
 </div>
 
-<!-- Full-screen image viewer: swipe between photos, pinch/double-tap zoom, download -->
-<div class="viewer-back hidden" id="viewerModal">
-  <div class="viewer-top">
-    <button class="viewer-icon" id="viewerDownloadBtn" aria-label="Download photo" title="Download photo">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v13"/><polyline points="7 11 12 16 17 11"/><line x1="5" y1="21" x2="19" y2="21"/></svg>
-    </button>
-    <button class="viewer-icon" data-close="viewerModal" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></button>
-  </div>
-  <div id="viewerContent">
-    <div class="viewer-zoom-wrap" id="viewerZoomWrap">
-      <img id="viewerImg" src="" alt="">
-    </div>
-    <div class="viewer-info">
-      <div class="viewer-caption" id="viewerCaption"></div>
-      <div class="viewer-mood" id="viewerMood"></div>
-      <div class="viewer-meta" id="viewerMeta"></div>
-    </div>
-  </div>
-</div>
-
 <script type="module">
 import { db, ensureAnonAuth } from './firebase-config.js';
 import {
@@ -61,39 +41,23 @@ const token = params.get('token');
 const feed = document.getElementById('feed');
 const PAGE_SIZE = 18; // cap what's actually rendered/loaded at once, same reasoning as the dashboard
 let renderLimit = PAGE_SIZE;
-let legacyEntries = [];  // normalized docs from 'entries' (already isLocked==false only, per query)
-let albumEntries = [];   // normalized docs from 'albums' (already privacy=='open' only, per query)
-let allEntries = [];     // unified, date-sorted feed (albums stay grouped, not flattened)
-let viewerEntries = [];  // flattened photo-by-photo slides currently being swiped through
-let viewerIndex = -1;
+let legacyPhotos = [];   // flattened, normalized photo cards from 'entries'
+let albumPhotos = [];    // flattened, normalized photo cards from 'albums' (privacy == 'open' only)
 
-// Same shape as the dashboard's normalizers, minus the private/lock fields
-// guests never need — the Firestore query itself already excludes locked
-// entries and non-open albums, so everything here is guaranteed visible.
-function normalizeLegacy(d) {
+// Flatten one legacy entry doc into a single photo card.
+function flattenLegacy(d) {
   const data = d.data();
-  return {
-    kind: 'legacy', id: d.id,
-    date: data.date, createdAt: data.createdAt,
-    caption: data.caption, mood: data.mood,
-    imageUrl: data.imageUrl, thumbUrl: data.thumbUrl || data.imageUrl
-  };
+  return { date: data.date, caption: data.caption, imageUrl: data.thumbUrl || data.imageUrl };
 }
-function normalizeAlbum(d) {
+// Flatten one open album doc into N photo cards (one per photo).
+function flattenAlbum(d) {
   const data = d.data();
-  return {
-    kind: 'album', id: d.id,
-    date: data.date, createdAt: data.createdAt,
-    caption: data.caption, mood: data.mood,
-    photos: Array.isArray(data.photos) ? data.photos : []
-  };
+  const photos = Array.isArray(data.photos) ? data.photos : [];
+  return photos.map(p => ({ date: data.date, caption: data.caption, imageUrl: p.thumbUrl || p.url }));
 }
-function coverThumb(e) { return e.kind === 'album' ? (e.photos[0]?.thumbUrl || e.photos[0]?.url) : e.thumbUrl; }
-function photoCount(e) { return e.kind === 'album' ? Math.max(e.photos.length, 1) : 1; }
 
 const ICON_CAMERA = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5A1.5 1.5 0 0 1 5.5 7h2.2l1-1.6A1.5 1.5 0 0 1 10 4.6h4a1.5 1.5 0 0 1 1.3.8l1 1.6h2.2A1.5 1.5 0 0 1 20 8.5v9A1.5 1.5 0 0 1 18.5 19h-13A1.5 1.5 0 0 1 4 17.5z"/><circle cx="12" cy="12.5" r="3.4"/></svg>`;
 const ICON_HOURGLASS = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12M6 21h12M7 3c0 5 5 6.5 5 9s-5 4-5 9M17 3c0 5-5 6.5-5 9s5 4 5 9"/></svg>`;
-const ICON_LAYERS = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>`;
 
 if (!token) {
   showExpired("This link isn't valid.");
@@ -124,30 +88,25 @@ async function validateAndLoad(user) {
 function loadFeed() {
   const legacyQ = query(collection(db, 'entries'), where('isLocked', '==', false), orderBy('date', 'desc'));
   onSnapshot(legacyQ, (snap) => {
-    legacyEntries = [];
-    snap.forEach(d => legacyEntries.push(normalizeLegacy(d)));
-    rebuildFeed();
+    legacyPhotos = [];
+    snap.forEach(d => legacyPhotos.push(flattenLegacy(d)));
+    renderGuestFeed();
   }, (err) => { console.error('Guest feed query failed:', err.code, err.message); showFeedError(err); });
 
   const albumQ = query(collection(db, 'albums'), where('privacy', '==', 'open'), orderBy('date', 'desc'));
   onSnapshot(albumQ, (snap) => {
-    albumEntries = [];
-    snap.forEach(d => albumEntries.push(normalizeAlbum(d)));
-    rebuildFeed();
+    albumPhotos = [];
+    snap.forEach(d => albumPhotos.push(...flattenAlbum(d)));
+    renderGuestFeed();
   }, (err) => { console.error('Guest album query failed:', err.code, err.message); showFeedError(err); });
 }
 
-function rebuildFeed() {
-  allEntries = [...legacyEntries, ...albumEntries].sort((a, b) => {
+function renderGuestFeed() {
+  const all = [...legacyPhotos, ...albumPhotos].sort((a, b) => {
     const at = a.date ? a.date.toDate().getTime() : 0;
     const bt = b.date ? b.date.toDate().getTime() : 0;
     return bt - at;
   });
-  renderGuestFeed();
-}
-
-function renderGuestFeed() {
-  const all = allEntries;
 
   feed.innerHTML = '';
   if (all.length === 0) {
@@ -167,17 +126,9 @@ function renderGuestFeed() {
       feed.appendChild(h);
       lastDateStr = dateStr;
     }
-    const count = photoCount(entry);
     const card = document.createElement('div');
-    card.className = 'card' + (count > 1 ? ' album-stack' : '');
-    card.innerHTML = `
-      <img src="${coverThumb(entry)}" loading="lazy" decoding="async">
-      <div class="caption-overlay">${entry.caption || ''}</div>
-      ${count > 1 ? `<div class="album-count-badge">${ICON_LAYERS} ${count}</div>` : ''}
-    `;
-    card.style.cursor = 'pointer';
-    card.onclick = () => openViewer(entry);
-    card.classList.add('img-loading');
+    card.className = 'card img-loading';
+    card.innerHTML = `<img src="${entry.imageUrl}" loading="lazy" decoding="async"><div class="caption-overlay">${entry.caption || ''}</div>`;
     const imgEl = card.querySelector('img');
     const clearSkeleton = () => { card.classList.remove('img-loading'); card.classList.add('loaded'); };
     if (imgEl.complete) clearSkeleton();
@@ -203,186 +154,6 @@ function renderGuestFeed() {
     io.observe(wrap);
   }
 }
-
-// ---------- Viewer: flatten albums into individual swipeable photo slides ----------
-function buildViewerSlides() {
-  const slides = [];
-  allEntries.forEach(entry => {
-    if (entry.kind === 'album') {
-      entry.photos.forEach((photo, idx) => {
-        slides.push({
-          kind: 'album', parentId: entry.id, photoIndex: idx, totalPhotos: entry.photos.length,
-          imageUrl: photo.url, caption: entry.caption, mood: entry.mood,
-          date: entry.date, createdAt: entry.createdAt
-        });
-      });
-    } else {
-      slides.push({
-        kind: 'legacy', parentId: entry.id, photoIndex: 0, totalPhotos: 1,
-        imageUrl: entry.imageUrl, caption: entry.caption, mood: entry.mood,
-        date: entry.date, createdAt: entry.createdAt
-      });
-    }
-  });
-  return slides;
-}
-
-function openViewer(entry) {
-  viewerEntries = buildViewerSlides();
-  viewerIndex = viewerEntries.findIndex(s => s.kind === entry.kind && s.parentId === entry.id);
-  if (viewerIndex === -1) viewerIndex = 0;
-  renderViewerSlide();
-  toggle('viewerModal', true);
-}
-
-function renderViewerSlide() {
-  const slide = viewerEntries[viewerIndex];
-  if (!slide) return;
-
-  document.getElementById('viewerImg').src = slide.imageUrl;
-
-  const captionEl = document.getElementById('viewerCaption');
-  captionEl.textContent = slide.caption || '';
-  captionEl.style.display = slide.caption ? 'block' : 'none';
-
-  const moodEl = document.getElementById('viewerMood');
-  moodEl.textContent = slide.mood ? `Feeling: ${slide.mood}` : '';
-  moodEl.style.display = slide.mood ? 'block' : 'none';
-
-  const memDate = slide.date ? slide.date.toDate() : null;
-  const parts = [];
-  if (memDate) parts.push(memDate.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }));
-  if (slide.totalPhotos > 1) parts.push(`photo ${slide.photoIndex + 1} of ${slide.totalPhotos}`);
-  document.getElementById('viewerMeta').textContent = parts.join(' · ');
-
-  viewerZoom.reset();
-}
-
-// ---------- Viewer: swipe left/right between slides ----------
-function showNextInViewer() { if (viewerIndex < viewerEntries.length - 1) { viewerIndex++; renderViewerSlide(); } }
-function showPrevInViewer() { if (viewerIndex > 0) { viewerIndex--; renderViewerSlide(); } }
-
-(function setupViewerSwipe() {
-  const el = document.getElementById('viewerModal');
-  let startX = 0, startY = 0, tracking = false;
-
-  el.addEventListener('touchstart', (e) => {
-    if (e.touches.length !== 1) { tracking = false; return; }
-    if (viewerZoom.getScale() > 1) { tracking = false; return; } // let pinch/pan handle it
-    startX = e.touches[0].clientX;
-    startY = e.touches[0].clientY;
-    tracking = true;
-  }, { passive: true });
-
-  el.addEventListener('touchend', (e) => {
-    if (!tracking) return;
-    tracking = false;
-    const dx = e.changedTouches[0].clientX - startX;
-    const dy = e.changedTouches[0].clientY - startY;
-    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-      if (dx < 0) showNextInViewer(); else showPrevInViewer();
-    }
-  }, { passive: true });
-})();
-
-// ---------- Zoom: pinch + double-tap ----------
-function setupZoom(imgEl, wrapEl) {
-  let scale = 1, startScale = 1, panX = 0, panY = 0, startPanX = 0, startPanY = 0;
-  let lastDist = null, lastTap = 0;
-
-  function apply() { imgEl.style.transform = `translate(${panX}px, ${panY}px) scale(${scale})`; }
-  function reset() { scale = 1; panX = 0; panY = 0; apply(); }
-  function dist(t) { const dx = t[0].clientX - t[1].clientX, dy = t[0].clientY - t[1].clientY; return Math.hypot(dx, dy); }
-  function toggleZoom() {
-    scale = scale > 1 ? 1 : 2.5;
-    panX = 0; panY = 0;
-    apply();
-  }
-
-  wrapEl.addEventListener('touchstart', (e) => {
-    if (e.touches.length === 2) { lastDist = dist(e.touches); startScale = scale; }
-    else if (e.touches.length === 1) { startPanX = e.touches[0].clientX - panX; startPanY = e.touches[0].clientY - panY; }
-  });
-  wrapEl.addEventListener('touchmove', (e) => {
-    if (e.touches.length === 2 && lastDist) {
-      e.preventDefault();
-      scale = Math.min(Math.max(startScale * (dist(e.touches) / lastDist), 1), 4);
-      apply();
-    } else if (e.touches.length === 1 && scale > 1) {
-      e.preventDefault();
-      panX = e.touches[0].clientX - startPanX;
-      panY = e.touches[0].clientY - startPanY;
-      apply();
-    }
-  }, { passive: false });
-  wrapEl.addEventListener('touchend', (e) => {
-    if (e.touches.length < 2) lastDist = null;
-    const now = Date.now();
-    if (now - lastTap < 300) toggleZoom();
-    lastTap = now;
-  });
-  wrapEl.addEventListener('dblclick', toggleZoom);
-
-  return { reset, getScale: () => scale };
-}
-const viewerZoom = setupZoom(document.getElementById('viewerImg'), document.getElementById('viewerZoomWrap'));
-
-// ---------- Download ----------
-const viewerDownloadBtn = document.getElementById('viewerDownloadBtn');
-viewerDownloadBtn.onclick = async () => {
-  const currentViewerEntry = viewerEntries[viewerIndex];
-  if (!currentViewerEntry) return;
-  const { imageUrl, caption, date } = currentViewerEntry;
-  const d = date && date.toDate ? date.toDate() : new Date();
-  const stamp = d.toISOString().split('T')[0];
-  const safeCaption = (caption || 'memory').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'memory';
-  const filename = `${stamp}-${safeCaption}.jpg`;
-
-  try {
-    const res = await fetch(imageUrl);
-    const blob = await res.blob();
-    const blobUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = blobUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(blobUrl), 4000);
-  } catch (err) {
-    window.open(imageUrl, '_blank');
-  }
-};
-
-// ---------- Modal helpers (back-button safe) ----------
-let modalHistoryOpen = false;
-let closingFromPopstate = false;
-
-function toggle(id, show) {
-  document.getElementById(id).classList.toggle('hidden', !show);
-  if (show) {
-    history.pushState({ enjoyModal: id }, '');
-    modalHistoryOpen = true;
-  } else if (modalHistoryOpen && !closingFromPopstate) {
-    modalHistoryOpen = false;
-    history.back();
-  } else {
-    modalHistoryOpen = false;
-  }
-}
-
-window.addEventListener('popstate', () => {
-  if (!modalHistoryOpen) return;
-  closingFromPopstate = true;
-  document.querySelectorAll('.modal-back:not(.hidden), .viewer-back:not(.hidden)')
-    .forEach(el => el.classList.add('hidden'));
-  modalHistoryOpen = false;
-  closingFromPopstate = false;
-});
-
-document.querySelectorAll('[data-close]').forEach(btn => {
-  btn.onclick = () => toggle(btn.dataset.close, false);
-});
 
 function showExpired(msg) {
   feed.innerHTML = `<div class="expired-box"><div class="glyph">${ICON_HOURGLASS}</div><h3>${msg}</h3><p style="color:var(--muted);">Ask for a new link.</p></div>`;
