@@ -40,7 +40,10 @@
   </div>
   <div id="viewerContent">
     <div class="viewer-zoom-wrap" id="viewerZoomWrap">
-      <img id="viewerImg" src="" alt="">
+      <div class="viewer-skeleton hidden" id="viewerSkeleton"></div>
+      <img id="viewerImgThumb" class="viewer-img-thumb hidden" alt="" aria-hidden="true">
+      <img id="viewerImg" src="" alt="" decoding="async" fetchpriority="high">
+      <div class="viewer-spinner-wrap hidden" id="viewerSpinnerWrap"><span class="viewer-spinner"></span></div>
     </div>
     <div class="viewer-info">
       <div class="viewer-caption" id="viewerCaption"></div>
@@ -229,71 +232,48 @@ function buildViewerSlides() {
   return slides;
 }
 
-// ---------- Viewer: preload full-res photos so swipes never lag ----------
-// Same reasoning as the dashboard: warm the browser's HTTP cache for the
-// neighboring slides ahead of time so swiping never has to wait on a
-// network fetch, which is what causes a blank flash or the old photo
-// lingering on screen.
-// imageReadyUrls: URLs confirmed fully downloaded — safe to assign to <img>
-// instantly with zero network wait. imageLoadPromises: in-flight loads, so
-// two places asking for the same URL share one request instead of firing
-// duplicates.
-const imageReadyUrls = new Set();
-const imageLoadPromises = new Map();
-function ensureImageLoaded(url) {
-  if (!url) return Promise.resolve(false);
-  if (imageReadyUrls.has(url)) return Promise.resolve(true);
-  if (imageLoadPromises.has(url)) return imageLoadPromises.get(url);
-  const p = new Promise((resolve) => {
+// ---------- Viewer: quietly preload the next/prev photo in the background,
+// keyed strictly per-slide-object (never by URL) and scoped to just the
+// currently-open viewer session — same approach as the dashboard. Each
+// slide object gets its own dedicated entry, and renderViewerSlide only
+// ever assigns `slide.imageUrl` for the exact slide it's currently
+// rendering, so a background preload can only ever speed up its own
+// slide, never bleed into a different one. If a slide's preload hasn't
+// finished by the time the user actually swipes to it, we simply wait on
+// that same entry's promise and show the spinner/skeleton loader until it
+// resolves — the photo is never shown until it's confirmed loaded.
+let preloadCache = new Map(); // slide -> { ready, promise }
+function ensureSlideLoad(slide, priority) {
+  if (!slide || !slide.imageUrl) return null;
+  let entry = preloadCache.get(slide);
+  if (entry) return entry;
+  entry = { ready: false, promise: null };
+  entry.promise = new Promise((resolve) => {
     const img = new Image();
     img.decoding = 'async';
-    img.onload = () => { imageReadyUrls.add(url); resolve(true); };
+    if (priority && 'fetchPriority' in img) img.fetchPriority = priority;
+    img.onload = () => { entry.ready = true; resolve(true); };
     img.onerror = () => resolve(false);
-    img.src = url;
+    img.src = slide.imageUrl;
   });
-  imageLoadPromises.set(url, p);
-  return p;
+  preloadCache.set(slide, entry);
+  return entry;
 }
-function preloadAdjacentSlides(index) {
-  for (let d = 1; d <= 3; d++) {
-    const prev = viewerEntries[index - d], next = viewerEntries[index + d];
-    if (prev) ensureImageLoaded(prev.imageUrl);
-    if (next) ensureImageLoaded(next.imageUrl);
-  }
-}
-// Low-priority background pass that eventually warms every other photo in
-// the currently open set, so browsing further in still feels instant even
-// once the immediate ±3 window has been swiped past. Runs during idle time
-// so it never competes with the photo actually on screen.
-let warmToken = 0;
-function warmRemainingSlides(index) {
-  const myToken = ++warmToken;
-  const order = [];
-  for (let d = 4; d < viewerEntries.length; d++) {
-    if (index - d >= 0) order.push(index - d);
-    if (index + d < viewerEntries.length) order.push(index + d);
-  }
-  let i = 0;
-  function step() {
-    if (myToken !== warmToken || i >= order.length) return;
-    const s = viewerEntries[order[i++]];
-    if (s) ensureImageLoaded(s.imageUrl);
-    schedule();
-  }
-  function schedule() {
-    if ('requestIdleCallback' in window) requestIdleCallback(step, { timeout: 500 });
-    else setTimeout(step, 80);
-  }
-  schedule();
+// Only the immediate next/prev slide — kept deliberately narrow so it's
+// fast and predictable rather than warming a whole album in the background.
+function preloadNeighbors(index) {
+  const prev = viewerEntries[index - 1], next = viewerEntries[index + 1];
+  if (prev) ensureSlideLoad(prev, 'low');
+  if (next) ensureSlideLoad(next, 'low');
 }
 
 function openViewer(entry) {
   viewerEntries = buildViewerSlides();
   viewerIndex = viewerEntries.findIndex(s => s.kind === entry.kind && s.parentId === entry.id);
   if (viewerIndex === -1) viewerIndex = 0;
+  preloadCache = new Map(); // fresh cache per session — nothing carries over from a previous open
   resetViewerTrack();
   renderViewerSlide();
-  warmRemainingSlides(viewerIndex);
   toggle('viewerModal', true);
 }
 
@@ -302,21 +282,56 @@ function renderViewerSlide() {
   if (!slide) return;
 
   const viewerImg = document.getElementById('viewerImg');
-  if (imageReadyUrls.has(slide.imageUrl)) {
-    // Already fully downloaded (almost always true thanks to the preloading
-    // below) — swap in instantly, no network wait, no flash.
-    viewerImg.src = slide.imageUrl;
+  const viewerImgThumb = document.getElementById('viewerImgThumb');
+  const viewerSkeleton = document.getElementById('viewerSkeleton');
+  const spinnerWrap = document.getElementById('viewerSpinnerWrap');
+
+  // Hide the previously-shown full-res photo immediately (opacity, not
+  // display) — this is what stops the outgoing slide from lingering on
+  // screen while the next one loads.
+  viewerImg.classList.remove('loaded');
+
+  // Show a soft blurred version of THIS photo (if we have a thumbnail for
+  // it) plus a spinner on top — the same blur-up + spinner pattern Google
+  // Photos uses — then crossfade to the sharp full-res image the instant
+  // it's ready. If there's no thumbnail to blur up, a shimmering skeleton
+  // card fills that same role so the frame is never plain black.
+  if (slide.thumbUrl && slide.thumbUrl !== slide.imageUrl) {
+    viewerImgThumb.src = slide.thumbUrl;
+    viewerImgThumb.classList.remove('hidden');
+    viewerSkeleton.classList.add('hidden');
   } else {
-    // Never leave the outgoing photo on screen while this one loads — show
-    // a distinct cached thumbnail if this slide has one (older entries),
-    // otherwise clear the frame entirely, then swap up the moment ready.
-    viewerImg.src = (slide.thumbUrl && slide.thumbUrl !== slide.imageUrl) ? slide.thumbUrl : '';
-    ensureImageLoaded(slide.imageUrl).then((ok) => {
-      if (viewerEntries[viewerIndex] !== slide) return; // user already swiped elsewhere
-      if (ok) viewerImg.src = slide.imageUrl;
+    viewerImgThumb.classList.add('hidden');
+    viewerSkeleton.classList.remove('hidden');
+  }
+
+  // If this slide was already being quietly preloaded in the background,
+  // reuse that exact entry instead of firing a second request for it.
+  const entry = ensureSlideLoad(slide, 'high');
+  const showLoaded = () => {
+    if (viewerEntries[viewerIndex] !== slide) return; // user already swiped elsewhere
+    spinnerWrap.classList.add('hidden');
+    viewerImg.src = slide.imageUrl;
+    viewerImg.classList.add('loaded');
+    viewerImgThumb.classList.add('hidden');
+    viewerSkeleton.classList.add('hidden');
+  };
+  if (entry.ready) {
+    // The background preload already finished — show it immediately, no
+    // spinner, no repeated request, no chance of a stale/wrong photo since
+    // this is that exact slide's own dedicated entry.
+    showLoaded();
+  } else {
+    // Not ready yet: never fall back to showing anything else while we
+    // wait — keep the spinner/skeleton up and swap in the real photo the
+    // instant this slide's own load finishes.
+    spinnerWrap.classList.remove('hidden');
+    entry.promise.then((ok) => {
+      if (!ok) { if (viewerEntries[viewerIndex] === slide) spinnerWrap.classList.add('hidden'); return; }
+      showLoaded();
     });
   }
-  preloadAdjacentSlides(viewerIndex);
+  preloadNeighbors(viewerIndex);
 
   const captionEl = document.getElementById('viewerCaption');
   captionEl.textContent = slide.caption || '';
