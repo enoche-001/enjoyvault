@@ -231,6 +231,7 @@ function openViewer(entry) {
   viewerEntries = buildViewerSlides();
   viewerIndex = viewerEntries.findIndex(s => s.kind === entry.kind && s.parentId === entry.id);
   if (viewerIndex === -1) viewerIndex = 0;
+  resetViewerTrack();
   renderViewerSlide();
   toggle('viewerModal', true);
 }
@@ -259,12 +260,55 @@ function renderViewerSlide() {
 }
 
 // ---------- Viewer: swipe left/right between slides ----------
-function showNextInViewer() { if (viewerIndex < viewerEntries.length - 1) { viewerIndex++; renderViewerSlide(); } }
-function showPrevInViewer() { if (viewerIndex > 0) { viewerIndex--; renderViewerSlide(); } }
+// #viewerContent (image + caption together) is dragged live with the finger,
+// then either snaps the rest of the way into a full native slide transition
+// or springs back to center — same feel as the stock Photos app.
+const viewerTrackEl = document.getElementById('viewerContent');
+
+function resetViewerTrack() {
+  viewerTrackEl.style.transition = 'none';
+  viewerTrackEl.style.transform = 'translateX(0)';
+  viewerTrackEl.style.opacity = '1';
+}
+
+function springBackViewerTrack() {
+  viewerTrackEl.style.transition = 'transform .3s cubic-bezier(.22,.61,.36,1)';
+  viewerTrackEl.style.transform = 'translateX(0)';
+}
+
+// direction: 1 = next photo, -1 = previous photo
+function animateViewerSlide(direction) {
+  const canMove = direction === 1 ? viewerIndex < viewerEntries.length - 1 : viewerIndex > 0;
+  if (!canMove) { springBackViewerTrack(); return; }
+
+  viewerTrackEl.style.transition = 'transform .22s cubic-bezier(.4,0,1,1), opacity .22s ease';
+  viewerTrackEl.style.transform = `translateX(${direction === 1 ? '-100%' : '100%'})`;
+  viewerTrackEl.style.opacity = '0';
+
+  const onExitDone = () => {
+    viewerTrackEl.removeEventListener('transitionend', onExitDone);
+    viewerIndex += direction;
+    renderViewerSlide();
+
+    // Place the new slide off-screen on the entering side with no transition,
+    // then release it back to center — this is what produces the "next
+    // picture slides in" motion instead of just fading the old one out.
+    viewerTrackEl.style.transition = 'none';
+    viewerTrackEl.style.transform = `translateX(${direction === 1 ? '100%' : '-100%'})`;
+    void viewerTrackEl.offsetWidth; // force reflow so the jump above isn't animated
+    viewerTrackEl.style.transition = 'transform .3s cubic-bezier(.22,.61,.36,1), opacity .3s ease';
+    viewerTrackEl.style.transform = 'translateX(0)';
+    viewerTrackEl.style.opacity = '1';
+  };
+  viewerTrackEl.addEventListener('transitionend', onExitDone, { once: true });
+}
+
+function showNextInViewer() { animateViewerSlide(1); }
+function showPrevInViewer() { animateViewerSlide(-1); }
 
 (function setupViewerSwipe() {
   const el = document.getElementById('viewerModal');
-  let startX = 0, startY = 0, tracking = false;
+  let startX = 0, startY = 0, tracking = false, dragging = false;
 
   el.addEventListener('touchstart', (e) => {
     if (e.touches.length !== 1) { tracking = false; return; }
@@ -272,15 +316,31 @@ function showPrevInViewer() { if (viewerIndex > 0) { viewerIndex--; renderViewer
     startX = e.touches[0].clientX;
     startY = e.touches[0].clientY;
     tracking = true;
+    dragging = false;
+  }, { passive: true });
+
+  el.addEventListener('touchmove', (e) => {
+    if (!tracking || e.touches.length !== 1) return;
+    const dx = e.touches[0].clientX - startX;
+    const dy = e.touches[0].clientY - startY;
+    if (!dragging && Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) dragging = true;
+    if (dragging) {
+      viewerTrackEl.style.transition = 'none';
+      viewerTrackEl.style.transform = `translateX(${dx}px)`;
+    }
   }, { passive: true });
 
   el.addEventListener('touchend', (e) => {
     if (!tracking) return;
     tracking = false;
+    if (!dragging) return;
+    dragging = false;
     const dx = e.changedTouches[0].clientX - startX;
     const dy = e.changedTouches[0].clientY - startY;
     if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-      if (dx < 0) showNextInViewer(); else showPrevInViewer();
+      if (dx < 0) animateViewerSlide(1); else animateViewerSlide(-1);
+    } else {
+      springBackViewerTrack();
     }
   }, { passive: true });
 })();
@@ -338,6 +398,8 @@ viewerDownloadBtn.onclick = async () => {
   const safeCaption = (caption || 'memory').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'memory';
   const filename = `${stamp}-${safeCaption}.jpg`;
 
+  const original = viewerDownloadBtn.innerHTML;
+  viewerDownloadBtn.innerHTML = '<span class="btn-spinner"></span>';
   try {
     const res = await fetch(imageUrl);
     const blob = await res.blob();
@@ -351,6 +413,8 @@ viewerDownloadBtn.onclick = async () => {
     setTimeout(() => URL.revokeObjectURL(blobUrl), 4000);
   } catch (err) {
     window.open(imageUrl, '_blank');
+  } finally {
+    viewerDownloadBtn.innerHTML = original;
   }
 };
 
@@ -398,6 +462,29 @@ function showFeedError(err) {
     : "Check your connection and try again.";
   feed.innerHTML = `<div class="expired-box"><div class="glyph">${ICON_HOURGLASS}</div><h3>${msg}</h3><p style="color:var(--muted);">${hint}</p></div>`;
 }
+</script>
+
+<script>
+// ---------- Universal tap feedback ----------
+// Every button-like element gets a small expanding ripple at the tap point,
+// the way native apps confirm a touch landed. Pure visual layer — never
+// interferes with the element's real click handler.
+(function () {
+  const SELECTOR = '.btn, .icon-btn, .fab, .viewer-icon, .close-x, .pw-toggle, .tag-chip, .btn-load-more, .card';
+  document.addEventListener('pointerdown', (e) => {
+    const el = e.target.closest(SELECTOR);
+    if (!el || el.disabled) return;
+    const rect = el.getBoundingClientRect();
+    const size = Math.max(rect.width, rect.height) * 1.5;
+    const span = document.createElement('span');
+    span.className = 'ripple';
+    span.style.width = span.style.height = size + 'px';
+    span.style.left = (e.clientX - rect.left - size / 2) + 'px';
+    span.style.top = (e.clientY - rect.top - size / 2) + 'px';
+    el.appendChild(span);
+    span.addEventListener('animationend', () => span.remove());
+  }, { passive: true });
+})();
 </script>
 </body>
 </html>

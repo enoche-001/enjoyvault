@@ -78,7 +78,7 @@
     e.preventDefault();
     errorMsg.textContent = '';
     loginBtn.disabled = true;
-    loginBtn.textContent = 'Checking…';
+    loginBtn.innerHTML = '<span class="btn-spinner"></span> Checking…';
     const entered = pwInput.value.trim();
 
     if (entered !== ADMIN_PASSWORD) {
@@ -112,6 +112,29 @@
       loginBtn.textContent = 'Sign in';
     }
   });
+</script>
+
+<script>
+// ---------- Universal tap feedback ----------
+// Every button-like element gets a small expanding ripple at the tap point,
+// the way native apps confirm a touch landed. Pure visual layer — never
+// interferes with the element's real click handler.
+(function () {
+  const SELECTOR = '.btn, .icon-btn, .fab, .viewer-icon, .close-x, .pw-toggle, .tag-chip, .btn-load-more, .card';
+  document.addEventListener('pointerdown', (e) => {
+    const el = e.target.closest(SELECTOR);
+    if (!el || el.disabled) return;
+    const rect = el.getBoundingClientRect();
+    const size = Math.max(rect.width, rect.height) * 1.5;
+    const span = document.createElement('span');
+    span.className = 'ripple';
+    span.style.width = span.style.height = size + 'px';
+    span.style.left = (e.clientX - rect.left - size / 2) + 'px';
+    span.style.top = (e.clientY - rect.top - size / 2) + 'px';
+    el.appendChild(span);
+    span.addEventListener('animationend', () => span.remove());
+  }, { passive: true });
+})();
 </script>
 </body>
 </html>

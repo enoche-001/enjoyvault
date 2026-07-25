@@ -511,7 +511,7 @@ document.getElementById('submitUpload').onclick = async () => {
   progressFill.style.width = '0%';
 
   for (let i = 0; i < files.length; i++) {
-    btn.textContent = files.length > 1 ? `Uploading ${i + 1} of ${files.length}…` : 'Uploading…';
+    btn.innerHTML = `<span class="btn-spinner"></span> ${files.length > 1 ? `Uploading ${i + 1} of ${files.length}…` : 'Uploading…'}`;
     progressLabel.textContent = `${i + 1} of ${files.length} photos`;
     try {
       const compressed = await compressImage(files[i], maxDim, quality);
@@ -579,8 +579,18 @@ document.getElementById('settingsBtn').onclick = async () => {
 document.getElementById('savePasscode').onclick = async () => {
   const val = document.getElementById('passcodeInput').value.trim();
   if (val.length < 4) { document.getElementById('settingsMsg').textContent = 'Use at least 4 characters.'; return; }
-  await setDoc(doc(db, 'settings', 'app'), { passcode: val }, { merge: true });
-  document.getElementById('settingsMsg').textContent = 'Saved.';
+  const btn = document.getElementById('savePasscode');
+  const original = btn.textContent;
+  btn.disabled = true;
+  btn.innerHTML = '<span class="btn-spinner"></span> Saving…';
+  try {
+    await setDoc(doc(db, 'settings', 'app'), { passcode: val }, { merge: true });
+    document.getElementById('settingsMsg').textContent = 'Saved.';
+  } catch (err) {
+    document.getElementById('settingsMsg').textContent = 'Could not save — try again.';
+  }
+  btn.disabled = false;
+  btn.textContent = original;
 };
 
 // ---------- Guest link generation ----------
@@ -589,16 +599,32 @@ document.getElementById('linkBtn').onclick = () => {
   toggle('linkModal', true);
 };
 document.getElementById('genLinkBtn').onclick = async () => {
-  const token = generateToken();
-  const expiresAt = Timestamp.fromDate(new Date(Date.now() + 24 * 60 * 60 * 1000));
-  await setDoc(doc(db, 'shareLinks', token), {
-    createdBy: currentUser.uid,
-    expiresAt
-  });
-  const url = `${window.location.origin}${window.location.pathname.replace('dashboard.html', 'guest.html')}?token=${token}`;
-  const box = document.getElementById('linkResult');
-  box.style.display = 'block';
-  box.innerHTML = `${url}<div class="expiry-note">Expires in 24 hours · <button class="btn btn-ghost" style="padding:6px 12px; font-size:12px; margin-top:8px;" onclick="navigator.clipboard.writeText('${url}')">Copy link</button></div>`;
+  const btn = document.getElementById('genLinkBtn');
+  const original = btn.textContent;
+  btn.disabled = true;
+  btn.innerHTML = '<span class="btn-spinner"></span> Generating…';
+  try {
+    const token = generateToken();
+    const expiresAt = Timestamp.fromDate(new Date(Date.now() + 24 * 60 * 60 * 1000));
+    await setDoc(doc(db, 'shareLinks', token), {
+      createdBy: currentUser.uid,
+      expiresAt
+    });
+    const url = `${window.location.origin}${window.location.pathname.replace('dashboard.html', 'guest.html')}?token=${token}`;
+    const box = document.getElementById('linkResult');
+    box.style.display = 'block';
+    box.innerHTML = `${url}<div class="expiry-note">Expires in 24 hours · <button class="btn btn-ghost" style="padding:6px 12px; font-size:12px; margin-top:8px;" id="copyLinkBtn">Copy link</button></div>`;
+    document.getElementById('copyLinkBtn').onclick = (e) => {
+      navigator.clipboard.writeText(url);
+      const b = e.currentTarget;
+      const prev = b.textContent;
+      b.textContent = 'Copied ✓';
+      setTimeout(() => { b.textContent = prev; }, 1600);
+    };
+  } finally {
+    btn.disabled = false;
+    btn.textContent = original;
+  }
 };
 
 // ---------- Filter by date ----------
@@ -713,6 +739,7 @@ function openViewer(entry) {
   viewerEntries = buildViewerSlides();
   viewerIndex = viewerEntries.findIndex(s => s.kind === entry.kind && s.parentId === entry.id);
   if (viewerIndex === -1) viewerIndex = 0;
+  resetViewerTrack();
   renderViewerSlide();
   toggle('viewerModal', true);
 }
@@ -777,12 +804,55 @@ document.getElementById('viewerUnlockBtn').onclick = async () => {
 };
 
 // ---------- Viewer: swipe left/right between slides ----------
-function showNextInViewer() { if (viewerIndex < viewerEntries.length - 1) { viewerIndex++; renderViewerSlide(); } }
-function showPrevInViewer() { if (viewerIndex > 0) { viewerIndex--; renderViewerSlide(); } }
+// #viewerContent (image + caption together) is dragged live with the finger,
+// then either snaps the rest of the way into a full native slide transition
+// or springs back to center — same feel as the stock Photos app.
+const viewerTrackEl = document.getElementById('viewerContent');
+
+function resetViewerTrack() {
+  viewerTrackEl.style.transition = 'none';
+  viewerTrackEl.style.transform = 'translateX(0)';
+  viewerTrackEl.style.opacity = '1';
+}
+
+function springBackViewerTrack() {
+  viewerTrackEl.style.transition = 'transform .3s cubic-bezier(.22,.61,.36,1)';
+  viewerTrackEl.style.transform = 'translateX(0)';
+}
+
+// direction: 1 = next photo, -1 = previous photo
+function animateViewerSlide(direction) {
+  const canMove = direction === 1 ? viewerIndex < viewerEntries.length - 1 : viewerIndex > 0;
+  if (!canMove) { springBackViewerTrack(); return; }
+
+  viewerTrackEl.style.transition = 'transform .22s cubic-bezier(.4,0,1,1), opacity .22s ease';
+  viewerTrackEl.style.transform = `translateX(${direction === 1 ? '-100%' : '100%'})`;
+  viewerTrackEl.style.opacity = '0';
+
+  const onExitDone = () => {
+    viewerTrackEl.removeEventListener('transitionend', onExitDone);
+    viewerIndex += direction;
+    renderViewerSlide();
+
+    // Place the new slide off-screen on the entering side with no transition,
+    // then release it back to center — this is what produces the "next
+    // picture slides in" motion instead of just fading the old one out.
+    viewerTrackEl.style.transition = 'none';
+    viewerTrackEl.style.transform = `translateX(${direction === 1 ? '100%' : '-100%'})`;
+    void viewerTrackEl.offsetWidth; // force reflow so the jump above isn't animated
+    viewerTrackEl.style.transition = 'transform .3s cubic-bezier(.22,.61,.36,1), opacity .3s ease';
+    viewerTrackEl.style.transform = 'translateX(0)';
+    viewerTrackEl.style.opacity = '1';
+  };
+  viewerTrackEl.addEventListener('transitionend', onExitDone, { once: true });
+}
+
+function showNextInViewer() { animateViewerSlide(1); }
+function showPrevInViewer() { animateViewerSlide(-1); }
 
 (function setupViewerSwipe() {
   const el = document.getElementById('viewerModal');
-  let startX = 0, startY = 0, tracking = false;
+  let startX = 0, startY = 0, tracking = false, dragging = false;
 
   el.addEventListener('touchstart', (e) => {
     if (e.touches.length !== 1) { tracking = false; return; }
@@ -790,15 +860,31 @@ function showPrevInViewer() { if (viewerIndex > 0) { viewerIndex--; renderViewer
     startX = e.touches[0].clientX;
     startY = e.touches[0].clientY;
     tracking = true;
+    dragging = false;
+  }, { passive: true });
+
+  el.addEventListener('touchmove', (e) => {
+    if (!tracking || e.touches.length !== 1) return;
+    const dx = e.touches[0].clientX - startX;
+    const dy = e.touches[0].clientY - startY;
+    if (!dragging && Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) dragging = true;
+    if (dragging) {
+      viewerTrackEl.style.transition = 'none';
+      viewerTrackEl.style.transform = `translateX(${dx}px)`;
+    }
   }, { passive: true });
 
   el.addEventListener('touchend', (e) => {
     if (!tracking) return;
     tracking = false;
+    if (!dragging) return;
+    dragging = false;
     const dx = e.changedTouches[0].clientX - startX;
     const dy = e.changedTouches[0].clientY - startY;
     if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-      if (dx < 0) showNextInViewer(); else showPrevInViewer();
+      if (dx < 0) animateViewerSlide(1); else animateViewerSlide(-1);
+    } else {
+      springBackViewerTrack();
     }
   }, { passive: true });
 })();
@@ -824,6 +910,7 @@ viewerDownloadBtn.onclick = async () => {
   const filename = `${stamp}-${safeCaption}.jpg`;
 
   const original = viewerDownloadBtn.innerHTML;
+  viewerDownloadBtn.innerHTML = '<span class="btn-spinner"></span>';
   try {
     // Fetch as a blob so the download works even though the image is hosted
     // cross-origin (a plain <a download> gets ignored cross-origin and just
@@ -841,6 +928,8 @@ viewerDownloadBtn.onclick = async () => {
   } catch (err) {
     // Fallback: open the original image in a new tab so the user can still save it manually.
     window.open(imageUrl, '_blank');
+  } finally {
+    viewerDownloadBtn.innerHTML = original;
   }
 };
 viewerDeleteBtn.onclick = async () => {
@@ -915,6 +1004,29 @@ window.addEventListener('popstate', () => {
 document.querySelectorAll('[data-close]').forEach(btn => {
   btn.onclick = () => toggle(btn.dataset.close, false);
 });
+</script>
+
+<script>
+// ---------- Universal tap feedback ----------
+// Every button-like element gets a small expanding ripple at the tap point,
+// the way native apps confirm a touch landed. Pure visual layer — never
+// interferes with the element's real click handler.
+(function () {
+  const SELECTOR = '.btn, .icon-btn, .fab, .viewer-icon, .close-x, .pw-toggle, .tag-chip, .btn-load-more, .card';
+  document.addEventListener('pointerdown', (e) => {
+    const el = e.target.closest(SELECTOR);
+    if (!el || el.disabled) return;
+    const rect = el.getBoundingClientRect();
+    const size = Math.max(rect.width, rect.height) * 1.5;
+    const span = document.createElement('span');
+    span.className = 'ripple';
+    span.style.width = span.style.height = size + 'px';
+    span.style.left = (e.clientX - rect.left - size / 2) + 'px';
+    span.style.top = (e.clientY - rect.top - size / 2) + 'px';
+    el.appendChild(span);
+    span.addEventListener('animationend', () => span.remove());
+  }, { passive: true });
+})();
 </script>
 </body>
 </html>

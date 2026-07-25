@@ -16,9 +16,9 @@
   accent-color: var(--black);
 }
 
-*{ box-sizing:border-box; }
+*{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
 html{ -webkit-text-size-adjust:100%; text-size-adjust:100%; }
-html,body{ height:100%; }
+html,body{ height:100%; overscroll-behavior-y:none; }
 body{
   margin:0;
   background: var(--offwhite);
@@ -26,7 +26,14 @@ body{
   font-family:'Manrope', sans-serif;
   min-height:100vh; /* fallback for browsers without dvh support */
   min-height:100dvh;
+  overscroll-behavior-y:none;
+  -webkit-touch-callout:none;
 }
+/* Buttons/links feel instant on touch, no 300ms tap delay, no grey flash */
+button, .card, .fab, .icon-btn, .btn, .tag-chip, .viewer-icon{ touch-action:manipulation; }
+/* Native screen-open feel: each page fades/rises in on load instead of just popping */
+@keyframes enjoyScreenIn{ from{ opacity:0; } to{ opacity:1; } }
+.screen, .center-screen{ animation:enjoyScreenIn .38s ease both; }
 h1,h2,h3, .display{
   font-family:'Fraunces', serif;
   font-weight:600;
@@ -56,6 +63,7 @@ input[type=date], input[type=number], textarea, select{
   width:100%; padding:12px 14px; border-radius:12px; border:1px solid var(--line);
   background: var(--panel-2); color:var(--black); font-family:'Manrope',sans-serif; font-size:15px;
   appearance:none; -webkit-appearance:none;
+  transition:box-shadow .15s ease, border-color .15s ease, background-color .15s ease;
 }
 textarea{ resize:vertical; }
 
@@ -69,12 +77,18 @@ textarea{ resize:vertical; }
 .pw-toggle{
   position:absolute; right:4px; top:50%; transform:translateY(-50%);
   background:none; border:none; color:var(--muted); cursor:pointer;
-  padding:9px; display:flex; align-items:center; justify-content:center;
+  width:36px; height:36px; border-radius:50%; overflow:hidden;
+  display:flex; align-items:center; justify-content:center;
+  transition:background-color .15s ease; --ripple-color: rgba(17,17,17,.14);
 }
-.pw-toggle:hover{ color:var(--black); }
+.pw-toggle:hover{ color:var(--black); background:rgba(17,17,17,0.06); }
+.pw-toggle:active{ background:rgba(17,17,17,0.1); }
 .pw-toggle svg{ width:19px; height:19px; }
 input::placeholder, textarea::placeholder{ color:var(--muted); }
-input:focus, textarea:focus, select:focus{ outline:2px solid var(--black); outline-offset:1px; }
+input:focus, textarea:focus, select:focus{
+  outline:none; border-color:var(--black); background:var(--panel);
+  box-shadow:0 0 0 3px rgba(17,17,17,0.1);
+}
 
 /* File input — replace native browser button with themed one */
 input[type=file]{
@@ -92,25 +106,51 @@ input[type=file]::-webkit-file-upload-button{
 input[type=checkbox]{
   appearance:none; -webkit-appearance:none; width:20px; height:20px; flex-shrink:0;
   border:1.5px solid var(--line); border-radius:5px; background:var(--panel);
-  cursor:pointer; position:relative; margin:0;
+  cursor:pointer; position:relative; margin:0; transition:background-color .15s ease, border-color .15s ease;
 }
 input[type=checkbox]:checked{ background:var(--black); border-color:var(--black); }
 input[type=checkbox]:checked::after{
   content:'✓'; position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
   color:var(--white); font-size:13px; font-weight:700;
+  animation:enjoyCheckIn .18s cubic-bezier(.34,1.56,.64,1) both;
 }
+@keyframes enjoyCheckIn{ from{ transform:scale(0); } to{ transform:scale(1); } }
 
 .btn{
   display:inline-flex; align-items:center; justify-content:center; gap:8px;
   border:none; border-radius:14px; padding:13px 20px; font-weight:700; font-size:15px;
-  cursor:pointer; font-family:'Manrope',sans-serif; transition:opacity .15s ease, transform .15s ease;
+  cursor:pointer; font-family:'Manrope',sans-serif; transition:opacity .15s ease, transform .15s ease, background-color .15s ease;
+  position:relative; overflow:hidden; -webkit-user-select:none; user-select:none;
+  --ripple-color: rgba(17,17,17,.16);
 }
 .btn:active{ transform:scale(0.97); }
-.btn-primary{ background:var(--black); color:var(--white); width:100%; }
-.btn-primary:disabled{ opacity:0.5; cursor:default; }
-.btn-gold{ background:var(--black); color:var(--white); }
-.btn-ghost{ background:transparent; color:var(--black); border:1px solid var(--line); }
+.btn:disabled{ opacity:0.5; cursor:default; pointer-events:none; }
+.btn-primary{ background:var(--black); color:var(--white); width:100%; --ripple-color: rgba(255,255,255,.35); }
+.btn-gold{ background:var(--black); color:var(--white); --ripple-color: rgba(255,255,255,.35); }
+/* Tonal "ghost" button — a filled pill, not just a faint border, so it still
+   reads clearly as a button (used for secondary actions like "Copy link"). */
+.btn-ghost{ background:var(--panel-2); color:var(--black); border:1px solid var(--line); --ripple-color: rgba(17,17,17,.14); }
+.btn-ghost:hover{ background:#e9e6dd; }
 .error-msg{ color:var(--black); font-size:13px; margin-top:10px; min-height:16px; font-weight:600; }
+
+/* Ripple feedback — every .btn/.icon-btn/etc gets a small expanding circle
+   at the tap point, spawned by a shared JS listener (see script blocks).
+   Purely visual, never blocks the element's real click handler. */
+.ripple{
+  position:absolute; border-radius:50%; transform:scale(0); pointer-events:none;
+  background:var(--ripple-color, rgba(17,17,17,.15));
+  animation:enjoyRipple .55s ease-out forwards;
+}
+@keyframes enjoyRipple{ to{ transform:scale(2.6); opacity:0; } }
+
+/* Loading spinner used inside buttons mid-action (uploading, saving, signing in…) */
+@keyframes enjoySpin{ to{ transform:rotate(360deg); } }
+.btn-spinner{
+  width:15px; height:15px; border-radius:50%; display:inline-block; flex-shrink:0;
+  border:2px solid rgba(255,255,255,.4); border-top-color:#fff;
+  animation:enjoySpin .6s linear infinite;
+}
+.btn-spinner.dark{ border-color:rgba(17,17,17,.22); border-top-color:var(--black); }
 
 .upload-progress-wrap{ margin-top:10px; }
 .upload-progress-wrap.hidden{ display:none; }
@@ -126,18 +166,25 @@ input[type=checkbox]:checked::after{
 }
 .topbar .brand{ font-family:'Fraunces',serif; font-size:19px; }
 .topbar .icons{ display:flex; gap:14px; }
-.icon-btn{ background:none; border:none; color:var(--black); cursor:pointer; opacity:0.8; padding:4px; display:flex; align-items:center; justify-content:center; }
-.icon-btn:hover{ opacity:1; }
+.icon-btn{
+  background:none; border:none; color:var(--black); cursor:pointer; padding:0; position:relative; overflow:hidden;
+  width:38px; height:38px; border-radius:50%; display:flex; align-items:center; justify-content:center;
+  transition:background-color .15s ease, transform .15s ease; -webkit-user-select:none; user-select:none;
+  --ripple-color: rgba(17,17,17,.14);
+}
+.icon-btn:hover{ background:rgba(17,17,17,0.06); }
+.icon-btn:active{ transform:scale(0.88); background:rgba(17,17,17,0.1); }
 .icon-btn svg{ width:21px; height:21px; }
 
 /* Feed */
-.feed{ padding:14px 14px 90px; flex:1; }
+.feed{ padding:14px 14px 90px; flex:1; overscroll-behavior-y:contain; }
 .on-this-day{
   background:var(--white);
   border:1px solid var(--line); border-radius:14px; padding:12px 14px; margin-bottom:16px;
   font-size:13px; color:var(--black); font-weight:600;
 }
 .date-heading{ font-size:12px; text-transform:uppercase; letter-spacing:1.5px; color:var(--muted); margin:22px 0 10px; font-weight:700; }
+@keyframes enjoyCardIn{ from{ opacity:0; transform:translateY(10px) scale(.98); } to{ opacity:1; transform:translateY(0) scale(1); } }
 .card{
   position:relative; border-radius:var(--radius); overflow:hidden; margin-bottom:14px;
   background:var(--panel); border:1px solid var(--line);
@@ -146,7 +193,10 @@ input[type=checkbox]:checked::after{
      only does full work for what's actually in (or near) the viewport. */
   content-visibility:auto;
   contain-intrinsic-size: 420px 1px;
+  animation:enjoyCardIn .34s cubic-bezier(.22,.61,.36,1) both;
+  transition:transform .15s ease;
 }
+.card:active{ transform:scale(0.975); }
 .card img{ width:100%; display:block; aspect-ratio:4/5; object-fit:cover; opacity:0; transition:opacity .3s ease; }
 .card.loaded img{ opacity:1; }
 
@@ -172,15 +222,18 @@ input[type=checkbox]:checked::after{
 .btn-load-more{
   background:var(--panel); border:1px solid var(--line); color:var(--black);
   border-radius:999px; padding:11px 22px; font-weight:700; font-size:13.5px; cursor:pointer;
-  font-family:'Manrope',sans-serif;
+  font-family:'Manrope',sans-serif; position:relative; overflow:hidden;
+  transition:transform .15s ease, background-color .15s ease; --ripple-color: rgba(17,17,17,.14);
 }
-.btn-load-more:disabled{ opacity:0.5; }
+.btn-load-more:active{ transform:scale(0.96); background:var(--panel-2); }
+.btn-load-more:disabled{ opacity:0.5; pointer-events:none; }
 
 /* Open / Private segmented toggle (replaces the old plain checkbox) */
 .privacy-toggle{ display:flex; border:1px solid var(--line); border-radius:12px; overflow:hidden; margin-bottom:4px; }
 .privacy-toggle label{
   flex:1; text-align:center; padding:11px 8px; font-size:13.5px; font-weight:700; cursor:pointer;
   color:var(--muted); background:var(--panel-2); display:flex; align-items:center; justify-content:center; gap:6px;
+  transition:background-color .2s ease, color .2s ease;
 }
 .privacy-toggle label svg{ width:15px; height:15px; }
 .privacy-toggle input{ display:none; }
@@ -193,7 +246,7 @@ input[type=checkbox]:checked::after{
 .card.img-loading, .skeleton-block{
   background:linear-gradient(90deg, var(--panel-2) 25%, rgba(17,17,17,0.07) 37%, var(--panel-2) 63%);
   background-size:800px 100%;
-  animation:enjoyShimmer 1.4s linear infinite;
+  animation:enjoyCardIn .34s cubic-bezier(.22,.61,.36,1) both, enjoyShimmer 1.4s linear infinite;
 }
 .skeleton-block{ aspect-ratio:4/5; border-radius:var(--radius); border:1px solid var(--line); margin-bottom:14px; }
 .card .caption-overlay{
@@ -218,34 +271,54 @@ input[type=checkbox]:checked::after{
 .modal-title-icon svg{ width:20px; height:20px; flex-shrink:0; }
 
 /* FAB */
+@keyframes enjoyFabIn{ from{ opacity:0; transform:scale(.4) rotate(-30deg); } to{ opacity:1; transform:scale(1) rotate(0deg); } }
 .fab{
   position:fixed; right:20px; bottom:24px; width:56px; height:56px; border-radius:50%;
   background:var(--black); border:none; color:var(--white);
-  display:flex; align-items:center; justify-content:center;
+  display:flex; align-items:center; justify-content:center; overflow:hidden;
   box-shadow:0 8px 20px rgba(17,17,17,0.25); cursor:pointer; z-index:6;
+  animation:enjoyFabIn .4s cubic-bezier(.34,1.56,.64,1) both;
+  animation-delay:.15s;
+  transition:transform .15s cubic-bezier(.34,1.56,.64,1), box-shadow .15s ease;
+  --ripple-color: rgba(255,255,255,.4);
 }
+.fab:active{ transform:scale(0.88); box-shadow:0 4px 12px rgba(17,17,17,0.3); }
 .fab svg{ width:24px; height:24px; }
 
-/* Modal */
+/* Modal — native bottom-sheet feel: backdrop fades, sheet slides up with a
+   slight spring settle instead of just popping in/out via display:none. */
 .modal-back{
   position:fixed; inset:0; background:rgba(17,17,17,0.55); display:flex; align-items:flex-end;
   justify-content:center; z-index:20;
+  opacity:1; transition:opacity .26s ease;
 }
-.modal-back.hidden{ display:none; }
+.modal-back.hidden{ opacity:0; pointer-events:none; }
+.modal-back.hidden .modal{ transform:translateY(24px); }
 .modal{
   width:100%; max-width:520px; background:var(--panel); border-radius:22px 22px 0 0;
   padding:24px 20px calc(24px + env(safe-area-inset-bottom)); max-height:88vh; max-height:88dvh; overflow-y:auto;
   border-top:1px solid var(--line);
+  transform:translateY(0);
+  transition:transform .32s cubic-bezier(.22,.61,.36,1);
 }
 .modal h3{ margin:0 0 16px; }
-.modal .close-x{ float:right; background:none; border:none; color:var(--muted); cursor:pointer; padding:2px; display:flex; }
+.modal .close-x{
+  float:right; background:none; border:none; color:var(--muted); cursor:pointer; position:relative; overflow:hidden;
+  width:34px; height:34px; border-radius:50%; display:flex; align-items:center; justify-content:center;
+  transition:background-color .15s ease, transform .15s ease; --ripple-color: rgba(17,17,17,.14);
+}
+.close-x:hover{ background:rgba(17,17,17,0.06); color:var(--black); }
+.close-x:active{ transform:scale(0.88); background:rgba(17,17,17,0.1); }
 .close-x svg{ width:19px; height:19px; }
 .tag-row{ display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px; }
 .tag-chip{
   padding:6px 12px; border-radius:999px; border:1px solid var(--line); font-size:12px; color:var(--muted); cursor:pointer;
-  background:var(--panel-2);
+  background:var(--panel-2); position:relative; overflow:hidden;
+  transition:background-color .18s ease, color .18s ease, border-color .18s ease, transform .15s ease;
+  --ripple-color: rgba(17,17,17,.14);
 }
-.tag-chip.selected{ background:var(--black); color:var(--white); border-color:var(--black); }
+.tag-chip:active{ transform:scale(0.94); }
+.tag-chip.selected{ background:var(--black); color:var(--white); border-color:var(--black); --ripple-color: rgba(255,255,255,.3); }
 .checkbox-row{ display:flex; align-items:center; gap:10px; margin-bottom:16px; font-size:14px; color:var(--black); }
 
 /* Passcode prompt */
@@ -283,11 +356,18 @@ input[type=checkbox]:checked::after{
 }
 .lock-alt-link:hover{ color:var(--black); }
 
-/* Full-screen image viewer */
-.viewer-back{ position:fixed; inset:0; background:var(--black); z-index:30; display:flex; flex-direction:column; }
-.viewer-back.hidden{ display:none; }
+/* Full-screen image viewer — opens with a soft zoom+fade like a native photo
+   app instead of snapping in via display:none. */
+.viewer-back{
+  position:fixed; inset:0; background:var(--black); z-index:30; display:flex; flex-direction:column;
+  opacity:1; transition:opacity .28s ease;
+}
+.viewer-back.hidden{ opacity:0; pointer-events:none; }
 .viewer-icon.hidden{ visibility:hidden; }
-#viewerContent{ flex:1; display:flex; flex-direction:column; min-height:0; }
+/* #viewerContent is also the element JS slides horizontally between photos —
+   its own transform/transition are set inline by the swipe handler so they
+   can track the finger in real time; this just gives it a sane base state. */
+#viewerContent{ flex:1; display:flex; flex-direction:column; min-height:0; will-change:transform; }
 #viewerContent.hidden{ display:none; }
 .viewer-lock-gate{
   flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center;
@@ -302,8 +382,13 @@ input[type=checkbox]:checked::after{
 .viewer-passcode-field .pw-toggle:hover{ color:var(--white); }
 .viewer-lock-gate .error-msg{ color:rgba(255,255,255,0.85); }
 .viewer-top{ display:flex; justify-content:space-between; align-items:center; padding:14px 16px calc(10px + env(safe-area-inset-top)); }
-.viewer-icon{ background:none; border:none; color:var(--white); cursor:pointer; opacity:0.85; display:flex; padding:2px; }
-.viewer-icon:hover{ opacity:1; }
+.viewer-icon{
+  background:none; border:none; color:var(--white); cursor:pointer; position:relative; overflow:hidden;
+  width:40px; height:40px; border-radius:50%; display:flex; align-items:center; justify-content:center;
+  transition:background-color .15s ease, transform .15s ease; --ripple-color: rgba(255,255,255,.3);
+}
+.viewer-icon:hover{ background:rgba(255,255,255,0.1); }
+.viewer-icon:active{ transform:scale(0.88); background:rgba(255,255,255,0.16); }
 .viewer-icon svg{ width:22px; height:22px; }
 .viewer-zoom-wrap{
   flex:1; overflow:hidden; display:flex; align-items:center; justify-content:center;
@@ -320,6 +405,8 @@ input[type=checkbox]:checked::after{
 .viewer-delete-btn{
   width:100%; background:transparent; border:1px solid rgba(255,255,255,0.3); color:var(--white);
   border-radius:14px; padding:13px 20px; font-weight:700; font-size:15px; cursor:pointer; font-family:'Manrope',sans-serif;
+  transition:background-color .15s ease, color .15s ease, border-color .15s ease, transform .15s ease;
+  --ripple-color: rgba(255,255,255,.3);
 }
-.viewer-delete-btn.armed{ background:var(--white); color:var(--black); border-color:var(--white); }
+.viewer-delete-btn.armed{ background:var(--white); color:var(--black); border-color:var(--white); --ripple-color: rgba(17,17,17,.16); }
 .viewer-delete-btn:disabled{ opacity:0.6; }
