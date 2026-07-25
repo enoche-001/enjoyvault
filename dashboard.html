@@ -102,7 +102,7 @@
     <div class="field">
       <label>Passcode for locked memories</label>
       <div class="pw-field">
-        <input type="text" id="passcodeInput" class="masked-numeric" placeholder="Set a 4+ digit passcode" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" name="passcode-field">
+        <input type="text" id="passcodeInput" class="masked-numeric" inputmode="numeric" pattern="[0-9]*" placeholder="Set a 4+ digit passcode" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" name="passcode-field">
         <button type="button" class="pw-toggle" data-pw-toggle="passcodeInput" aria-label="Show passcode">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
         </button>
@@ -147,7 +147,7 @@
     <div class="lock-glyph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/><circle cx="12" cy="16" r="1.4" fill="currentColor" stroke="none"/></svg></div>
     <div style="font-weight:600;">This memory is locked</div>
     <div class="pw-field viewer-passcode-field">
-      <input type="text" id="viewerPasscodeInput" class="masked-numeric" placeholder="Enter passcode" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" name="viewer-passcode-field">
+      <input type="text" id="viewerPasscodeInput" class="masked-numeric" inputmode="numeric" pattern="[0-9]*" placeholder="Enter passcode" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" name="viewer-passcode-field">
       <button type="button" class="pw-toggle" data-pw-toggle="viewerPasscodeInput" aria-label="Show passcode">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
       </button>
