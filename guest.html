@@ -138,9 +138,11 @@ function loadFeed() {
 }
 
 function rebuildFeed() {
+  // Sort by upload time (createdAt), same reasoning as the dashboard — the
+  // newest upload should be first regardless of its memory date.
   allEntries = [...legacyEntries, ...albumEntries].sort((a, b) => {
-    const at = a.date ? a.date.toDate().getTime() : 0;
-    const bt = b.date ? b.date.toDate().getTime() : 0;
+    const at = (a.createdAt && a.createdAt.toDate) ? a.createdAt.toDate().getTime() : (a.date ? a.date.toDate().getTime() : 0);
+    const bt = (b.createdAt && b.createdAt.toDate) ? b.createdAt.toDate().getTime() : (b.date ? b.date.toDate().getTime() : 0);
     return bt - at;
   });
   renderGuestFeed();
@@ -212,19 +214,77 @@ function buildViewerSlides() {
       entry.photos.forEach((photo, idx) => {
         slides.push({
           kind: 'album', parentId: entry.id, photoIndex: idx, totalPhotos: entry.photos.length,
-          imageUrl: photo.url, caption: entry.caption, mood: entry.mood,
+          imageUrl: photo.url, thumbUrl: photo.thumbUrl || photo.url, caption: entry.caption, mood: entry.mood,
           date: entry.date, createdAt: entry.createdAt
         });
       });
     } else {
       slides.push({
         kind: 'legacy', parentId: entry.id, photoIndex: 0, totalPhotos: 1,
-        imageUrl: entry.imageUrl, caption: entry.caption, mood: entry.mood,
+        imageUrl: entry.imageUrl, thumbUrl: entry.thumbUrl || entry.imageUrl, caption: entry.caption, mood: entry.mood,
         date: entry.date, createdAt: entry.createdAt
       });
     }
   });
   return slides;
+}
+
+// ---------- Viewer: preload full-res photos so swipes never lag ----------
+// Same reasoning as the dashboard: warm the browser's HTTP cache for the
+// neighboring slides ahead of time so swiping never has to wait on a
+// network fetch, which is what causes a blank flash or the old photo
+// lingering on screen.
+// imageReadyUrls: URLs confirmed fully downloaded — safe to assign to <img>
+// instantly with zero network wait. imageLoadPromises: in-flight loads, so
+// two places asking for the same URL share one request instead of firing
+// duplicates.
+const imageReadyUrls = new Set();
+const imageLoadPromises = new Map();
+function ensureImageLoaded(url) {
+  if (!url) return Promise.resolve(false);
+  if (imageReadyUrls.has(url)) return Promise.resolve(true);
+  if (imageLoadPromises.has(url)) return imageLoadPromises.get(url);
+  const p = new Promise((resolve) => {
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => { imageReadyUrls.add(url); resolve(true); };
+    img.onerror = () => resolve(false);
+    img.src = url;
+  });
+  imageLoadPromises.set(url, p);
+  return p;
+}
+function preloadAdjacentSlides(index) {
+  for (let d = 1; d <= 3; d++) {
+    const prev = viewerEntries[index - d], next = viewerEntries[index + d];
+    if (prev) ensureImageLoaded(prev.imageUrl);
+    if (next) ensureImageLoaded(next.imageUrl);
+  }
+}
+// Low-priority background pass that eventually warms every other photo in
+// the currently open set, so browsing further in still feels instant even
+// once the immediate ±3 window has been swiped past. Runs during idle time
+// so it never competes with the photo actually on screen.
+let warmToken = 0;
+function warmRemainingSlides(index) {
+  const myToken = ++warmToken;
+  const order = [];
+  for (let d = 4; d < viewerEntries.length; d++) {
+    if (index - d >= 0) order.push(index - d);
+    if (index + d < viewerEntries.length) order.push(index + d);
+  }
+  let i = 0;
+  function step() {
+    if (myToken !== warmToken || i >= order.length) return;
+    const s = viewerEntries[order[i++]];
+    if (s) ensureImageLoaded(s.imageUrl);
+    schedule();
+  }
+  function schedule() {
+    if ('requestIdleCallback' in window) requestIdleCallback(step, { timeout: 500 });
+    else setTimeout(step, 80);
+  }
+  schedule();
 }
 
 function openViewer(entry) {
@@ -233,6 +293,7 @@ function openViewer(entry) {
   if (viewerIndex === -1) viewerIndex = 0;
   resetViewerTrack();
   renderViewerSlide();
+  warmRemainingSlides(viewerIndex);
   toggle('viewerModal', true);
 }
 
@@ -240,7 +301,22 @@ function renderViewerSlide() {
   const slide = viewerEntries[viewerIndex];
   if (!slide) return;
 
-  document.getElementById('viewerImg').src = slide.imageUrl;
+  const viewerImg = document.getElementById('viewerImg');
+  if (imageReadyUrls.has(slide.imageUrl)) {
+    // Already fully downloaded (almost always true thanks to the preloading
+    // below) — swap in instantly, no network wait, no flash.
+    viewerImg.src = slide.imageUrl;
+  } else {
+    // Never leave the outgoing photo on screen while this one loads — show
+    // a distinct cached thumbnail if this slide has one (older entries),
+    // otherwise clear the frame entirely, then swap up the moment ready.
+    viewerImg.src = (slide.thumbUrl && slide.thumbUrl !== slide.imageUrl) ? slide.thumbUrl : '';
+    ensureImageLoaded(slide.imageUrl).then((ok) => {
+      if (viewerEntries[viewerIndex] !== slide) return; // user already swiped elsewhere
+      if (ok) viewerImg.src = slide.imageUrl;
+    });
+  }
+  preloadAdjacentSlides(viewerIndex);
 
   const captionEl = document.getElementById('viewerCaption');
   captionEl.textContent = slide.caption || '';
@@ -255,8 +331,6 @@ function renderViewerSlide() {
   if (memDate) parts.push(memDate.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }));
   if (slide.totalPhotos > 1) parts.push(`photo ${slide.photoIndex + 1} of ${slide.totalPhotos}`);
   document.getElementById('viewerMeta').textContent = parts.join(' · ');
-
-  viewerZoom.reset();
 }
 
 // ---------- Viewer: swipe left/right between slides ----------
@@ -312,7 +386,6 @@ function showPrevInViewer() { animateViewerSlide(-1); }
 
   el.addEventListener('touchstart', (e) => {
     if (e.touches.length !== 1) { tracking = false; return; }
-    if (viewerZoom.getScale() > 1) { tracking = false; return; } // let pinch/pan handle it
     startX = e.touches[0].clientX;
     startY = e.touches[0].clientY;
     tracking = true;
@@ -344,48 +417,6 @@ function showPrevInViewer() { animateViewerSlide(-1); }
     }
   }, { passive: true });
 })();
-
-// ---------- Zoom: pinch + double-tap ----------
-function setupZoom(imgEl, wrapEl) {
-  let scale = 1, startScale = 1, panX = 0, panY = 0, startPanX = 0, startPanY = 0;
-  let lastDist = null, lastTap = 0;
-
-  function apply() { imgEl.style.transform = `translate(${panX}px, ${panY}px) scale(${scale})`; }
-  function reset() { scale = 1; panX = 0; panY = 0; apply(); }
-  function dist(t) { const dx = t[0].clientX - t[1].clientX, dy = t[0].clientY - t[1].clientY; return Math.hypot(dx, dy); }
-  function toggleZoom() {
-    scale = scale > 1 ? 1 : 2.5;
-    panX = 0; panY = 0;
-    apply();
-  }
-
-  wrapEl.addEventListener('touchstart', (e) => {
-    if (e.touches.length === 2) { lastDist = dist(e.touches); startScale = scale; }
-    else if (e.touches.length === 1) { startPanX = e.touches[0].clientX - panX; startPanY = e.touches[0].clientY - panY; }
-  });
-  wrapEl.addEventListener('touchmove', (e) => {
-    if (e.touches.length === 2 && lastDist) {
-      e.preventDefault();
-      scale = Math.min(Math.max(startScale * (dist(e.touches) / lastDist), 1), 4);
-      apply();
-    } else if (e.touches.length === 1 && scale > 1) {
-      e.preventDefault();
-      panX = e.touches[0].clientX - startPanX;
-      panY = e.touches[0].clientY - startPanY;
-      apply();
-    }
-  }, { passive: false });
-  wrapEl.addEventListener('touchend', (e) => {
-    if (e.touches.length < 2) lastDist = null;
-    const now = Date.now();
-    if (now - lastTap < 300) toggleZoom();
-    lastTap = now;
-  });
-  wrapEl.addEventListener('dblclick', toggleZoom);
-
-  return { reset, getScale: () => scale };
-}
-const viewerZoom = setupZoom(document.getElementById('viewerImg'), document.getElementById('viewerZoomWrap'));
 
 // ---------- Download ----------
 const viewerDownloadBtn = document.getElementById('viewerDownloadBtn');

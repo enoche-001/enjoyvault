@@ -159,7 +159,10 @@
   <!-- Shown when the current slide is unlocked -->
   <div id="viewerContent">
     <div class="viewer-zoom-wrap" id="viewerZoomWrap">
-      <img id="viewerImg" src="" alt="">
+      <div class="viewer-skeleton hidden" id="viewerSkeleton"></div>
+      <img id="viewerImgThumb" class="viewer-img-thumb hidden" alt="" aria-hidden="true">
+      <img id="viewerImg" src="" alt="" decoding="async" fetchpriority="high">
+      <div class="viewer-spinner-wrap hidden" id="viewerSpinnerWrap"><span class="viewer-spinner"></span></div>
     </div>
     <div class="viewer-info">
       <div class="viewer-caption" id="viewerCaption"></div>
@@ -307,9 +310,13 @@ function coverThumb(e) { return e.kind === 'album' ? (e.photos[0]?.thumbUrl || e
 function photoCount(e) { return e.kind === 'album' ? Math.max(e.photos.length, 1) : 1; }
 
 function rebuildUnifiedFeed() {
+  // Sort by upload time (createdAt) — not the user-editable memory date —
+  // so the most recently uploaded photo/album is always the one on top,
+  // regardless of what date was picked for it. Falls back to the memory
+  // date only for the rare doc where createdAt hasn't synced yet.
   allEntries = [...allLegacyEntries, ...allAlbums].sort((a, b) => {
-    const at = a.date ? a.date.toDate().getTime() : 0;
-    const bt = b.date ? b.date.toDate().getTime() : 0;
+    const at = (a.createdAt && a.createdAt.toDate) ? a.createdAt.toDate().getTime() : (a.date ? a.date.toDate().getTime() : 0);
+    const bt = (b.createdAt && b.createdAt.toDate) ? b.createdAt.toDate().getTime() : (b.date ? b.date.toDate().getTime() : 0);
     return bt - at;
   });
   renderLimit = Math.min(renderLimit || PAGE_SIZE(), Math.max(allEntries.length, PAGE_SIZE()));
@@ -502,7 +509,7 @@ document.getElementById('submitUpload').onclick = async () => {
   const delayMs = totalMB > 32 ? 900 : 350;
   // >100MB total: compress harder (smaller max dimension, lower quality)
   // so each request is faster and lighter on a mobile connection.
-  const [maxDim, quality] = totalMB > 100 ? [1000, 0.6] : [1400, 0.75];
+  const [maxDim, quality] = totalMB > 100 ? [1280, 0.7] : [1600, 0.85];
 
   const progressWrap = document.getElementById('uploadProgressWrap');
   const progressFill = document.getElementById('uploadProgressFill');
@@ -667,47 +674,7 @@ document.getElementById('filterBtn').onclick = () => {
   toggle('filterModal', true);
 };
 
-// ---------- Image viewer: open/zoom/delete ----------
-function setupZoom(imgEl, wrapEl) {
-  let scale = 1, startScale = 1, panX = 0, panY = 0, startPanX = 0, startPanY = 0;
-  let lastDist = null, lastTap = 0;
-
-  function apply() { imgEl.style.transform = `translate(${panX}px, ${panY}px) scale(${scale})`; }
-  function reset() { scale = 1; panX = 0; panY = 0; apply(); }
-  function dist(t) { const dx = t[0].clientX - t[1].clientX, dy = t[0].clientY - t[1].clientY; return Math.hypot(dx, dy); }
-  function toggleZoom() {
-    scale = scale > 1 ? 1 : 2.5;
-    panX = 0; panY = 0;
-    apply();
-  }
-
-  wrapEl.addEventListener('touchstart', (e) => {
-    if (e.touches.length === 2) { lastDist = dist(e.touches); startScale = scale; }
-    else if (e.touches.length === 1) { startPanX = e.touches[0].clientX - panX; startPanY = e.touches[0].clientY - panY; }
-  });
-  wrapEl.addEventListener('touchmove', (e) => {
-    if (e.touches.length === 2 && lastDist) {
-      e.preventDefault();
-      scale = Math.min(Math.max(startScale * (dist(e.touches) / lastDist), 1), 4);
-      apply();
-    } else if (e.touches.length === 1 && scale > 1) {
-      e.preventDefault();
-      panX = e.touches[0].clientX - startPanX;
-      panY = e.touches[0].clientY - startPanY;
-      apply();
-    }
-  }, { passive: false });
-  wrapEl.addEventListener('touchend', (e) => {
-    if (e.touches.length < 2) lastDist = null;
-    const now = Date.now();
-    if (now - lastTap < 300) toggleZoom();
-    lastTap = now;
-  });
-  wrapEl.addEventListener('dblclick', toggleZoom);
-
-  return { reset, getScale: () => scale };
-}
-const viewerZoom = setupZoom(document.getElementById('viewerImg'), document.getElementById('viewerZoomWrap'));
+// ---------- Image viewer: open/delete ----------
 
 // ---------- Viewer: flatten albums into individual swipeable photo slides ----------
 function buildViewerSlides() {
@@ -719,19 +686,35 @@ function buildViewerSlides() {
       entry.photos.forEach((photo, idx) => {
         slides.push({
           kind: 'album', parentId: entry.id, photoIndex: idx, totalPhotos: entry.photos.length,
-          imageUrl: photo.url, caption: entry.caption, mood: entry.mood,
+          imageUrl: photo.url, thumbUrl: photo.thumbUrl || photo.url, caption: entry.caption, mood: entry.mood,
           date: entry.date, createdAt: entry.createdAt, isPrivate: locked, lockKey: key
         });
       });
     } else {
       slides.push({
         kind: 'legacy', parentId: entry.id, photoIndex: 0, totalPhotos: 1,
-        imageUrl: entry.imageUrl, caption: entry.caption, mood: entry.mood,
+        imageUrl: entry.imageUrl, thumbUrl: entry.thumbUrl || entry.imageUrl, caption: entry.caption, mood: entry.mood,
         date: entry.date, createdAt: entry.createdAt, isPrivate: locked, lockKey: key
       });
     }
   });
   return slides;
+}
+
+// ---------- Viewer: load the current photo, fresh, when it's shown ----------
+// No cross-slide caching or background preloading — every slide fetches its
+// own photo the moment it's actually viewed. That avoids a stale/incorrect
+// cache entry ever causing one photo to flash up on the wrong slide.
+function loadViewerImage(url) {
+  return new Promise((resolve) => {
+    if (!url) { resolve(false); return; }
+    const img = new Image();
+    img.decoding = 'async';
+    if ('fetchPriority' in img) img.fetchPriority = 'high';
+    img.onload = () => resolve(true);
+    img.onerror = () => resolve(false);
+    img.src = url;
+  });
 }
 
 // ---------- Viewer: open + render the current slide (locked or not) ----------
@@ -759,7 +742,44 @@ function renderViewerSlide() {
     return;
   }
 
-  document.getElementById('viewerImg').src = slide.imageUrl;
+  const viewerImg = document.getElementById('viewerImg');
+  const viewerImgThumb = document.getElementById('viewerImgThumb');
+  const viewerSkeleton = document.getElementById('viewerSkeleton');
+  const spinnerWrap = document.getElementById('viewerSpinnerWrap');
+
+  // Hide the previously-shown full-res photo immediately (opacity, not
+  // display) — this is what stops the outgoing slide from lingering on
+  // screen while the next one loads.
+  viewerImg.classList.remove('loaded');
+
+  // Show a soft blurred version of THIS photo (if we have a thumbnail for
+  // it) plus a spinner on top — the same blur-up + spinner pattern Google
+  // Photos uses — then crossfade to the sharp full-res image the instant
+  // it's ready. Every slide loads fresh here; nothing is assumed to
+  // already be downloaded, so a slide can never show a photo left over
+  // from a different one. If there's no thumbnail to blur up, a shimmering
+  // skeleton card fills that same role so the frame is never plain black.
+  if (slide.thumbUrl && slide.thumbUrl !== slide.imageUrl) {
+    viewerImgThumb.src = slide.thumbUrl;
+    viewerImgThumb.classList.remove('hidden');
+    viewerSkeleton.classList.add('hidden');
+  } else {
+    viewerImgThumb.classList.add('hidden');
+    viewerSkeleton.classList.remove('hidden');
+  }
+  spinnerWrap.classList.remove('hidden');
+  loadViewerImage(slide.imageUrl).then((ok) => {
+    if (viewerEntries[viewerIndex] !== slide) return; // user already swiped elsewhere
+    spinnerWrap.classList.add('hidden');
+    if (ok) {
+      viewerImg.src = slide.imageUrl;
+      viewerImg.classList.add('loaded');
+      viewerImgThumb.classList.add('hidden');
+      viewerSkeleton.classList.add('hidden');
+    }
+    // On failure the spinner clears and the blurred thumb/skeleton (if any)
+    // stays as a graceful fallback instead of leaving a broken/blank frame.
+  });
 
   const captionEl = document.getElementById('viewerCaption');
   captionEl.textContent = slide.caption || '';
@@ -780,7 +800,6 @@ function renderViewerSlide() {
   document.getElementById('viewerMeta').textContent = parts.join(' · ');
 
   disarmDelete();
-  viewerZoom.reset();
 }
 
 // ---------- Viewer: unlock a locked slide inline, then keep swiping ----------
@@ -856,7 +875,6 @@ function showPrevInViewer() { animateViewerSlide(-1); }
 
   el.addEventListener('touchstart', (e) => {
     if (e.touches.length !== 1) { tracking = false; return; }
-    if (viewerZoom.getScale() > 1) { tracking = false; return; } // let pinch/pan handle it
     startX = e.touches[0].clientX;
     startY = e.touches[0].clientY;
     tracking = true;

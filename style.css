@@ -366,8 +366,12 @@ input[type=checkbox]:checked::after{
 .viewer-icon.hidden{ visibility:hidden; }
 /* #viewerContent is also the element JS slides horizontally between photos —
    its own transform/transition are set inline by the swipe handler so they
-   can track the finger in real time; this just gives it a sane base state. */
-#viewerContent{ flex:1; display:flex; flex-direction:column; min-height:0; will-change:transform; }
+   can track the finger in real time; this just gives it a sane base state.
+   It's the positioning root for the top bar and caption overlay below, so
+   every photo gets the exact same full-bleed frame regardless of whether
+   it has a caption, mood, or metadata — that's what previously made some
+   photos look "right" and others look oddly cropped or squeezed. */
+#viewerContent{ flex:1; display:flex; flex-direction:column; min-height:0; position:relative; will-change:transform; }
 #viewerContent.hidden{ display:none; }
 .viewer-lock-gate{
   flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center;
@@ -381,32 +385,98 @@ input[type=checkbox]:checked::after{
 .viewer-passcode-field .pw-toggle{ color:rgba(255,255,255,0.6); }
 .viewer-passcode-field .pw-toggle:hover{ color:var(--white); }
 .viewer-lock-gate .error-msg{ color:rgba(255,255,255,0.85); }
-.viewer-top{ display:flex; justify-content:space-between; align-items:center; padding:14px 16px calc(10px + env(safe-area-inset-top)); }
+/* Floats over the photo instead of sitting in a solid bar above it, so the
+   image area is identical for every photo — this is the native Photos-app
+   pattern (controls float on a gradient scrim, the image owns the screen). */
+.viewer-top{
+  position:absolute; top:0; left:0; right:0; z-index:10;
+  display:flex; justify-content:space-between; align-items:center;
+  padding:calc(10px + env(safe-area-inset-top)) 14px 34px;
+  background:linear-gradient(to bottom, rgba(0,0,0,.5) 0%, rgba(0,0,0,.22) 55%, rgba(0,0,0,0) 100%);
+  pointer-events:none;
+}
+.viewer-top .viewer-icon{ pointer-events:auto; }
 .viewer-icon{
-  background:none; border:none; color:var(--white); cursor:pointer; position:relative; overflow:hidden;
+  background:rgba(0,0,0,0.22); border:none; color:var(--white); cursor:pointer; position:relative; overflow:hidden;
   width:40px; height:40px; border-radius:50%; display:flex; align-items:center; justify-content:center;
   transition:background-color .15s ease, transform .15s ease; --ripple-color: rgba(255,255,255,.3);
+  backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px);
 }
-.viewer-icon:hover{ background:rgba(255,255,255,0.1); }
-.viewer-icon:active{ transform:scale(0.88); background:rgba(255,255,255,0.16); }
-.viewer-icon svg{ width:22px; height:22px; }
+.viewer-icon:hover{ background:rgba(0,0,0,0.34); }
+.viewer-icon:active{ transform:scale(0.88); background:rgba(0,0,0,0.4); }
+.viewer-icon svg{ width:21px; height:21px; }
+/* Fills the entire content area edge-to-edge, every time — no longer a flex
+   sibling squeezed by however tall the caption below happens to be. */
 .viewer-zoom-wrap{
-  flex:1; overflow:hidden; display:flex; align-items:center; justify-content:center;
-  touch-action:none; position:relative;
+  position:absolute; inset:0; overflow:hidden; display:flex; align-items:center; justify-content:center;
+  touch-action:pan-y;
 }
 .viewer-zoom-wrap img{
   max-width:100%; max-height:100%; object-fit:contain; user-select:none;
-  -webkit-user-drag:none; will-change:transform;
+  -webkit-user-drag:none;
 }
-.viewer-info{ padding:14px 20px calc(20px + env(safe-area-inset-bottom)); }
-.viewer-caption{ font-family:'Fraunces',serif; font-style:italic; font-size:16px; color:var(--white); margin-bottom:6px; }
-.viewer-mood{ font-size:13px; color:rgba(255,255,255,0.75); margin-bottom:4px; }
-.viewer-meta{ font-size:12px; color:rgba(255,255,255,0.5); margin-bottom:14px; }
+/* The sharp full-res photo fades in only once fully decoded, so it never
+   pops in abruptly or shows a half-loaded frame. */
+#viewerImg{ position:relative; z-index:2; opacity:0; transition:opacity .25s ease; }
+#viewerImg.loaded{ opacity:1; }
+/* Soft blurred stand-in shown while the full photo streams in — same
+   blur-up technique Google Photos uses, so the frame is never blank. */
+.viewer-img-thumb{
+  position:absolute; inset:0; margin:auto; max-width:100%; max-height:100%;
+  object-fit:contain; user-select:none; -webkit-user-drag:none;
+  filter:blur(16px) saturate(1.1); transform:scale(1.08); z-index:1;
+  opacity:1; transition:opacity .3s ease;
+}
+.viewer-img-thumb.hidden{ opacity:0; }
+/* Fallback loading state for slides with no thumbnail to blur up — a soft
+   shimmering card in place of the photo, so the frame always shows visible
+   activity instead of plain black while the photo streams in. */
+.viewer-skeleton{
+  position:absolute; z-index:0; border-radius:18px;
+  width:76%; height:60%; max-width:520px; max-height:640px;
+  background:linear-gradient(100deg, rgba(255,255,255,.045) 30%, rgba(255,255,255,.11) 50%, rgba(255,255,255,.045) 70%);
+  background-size:200% 100%;
+  animation:enjoyShimmer 1.4s ease-in-out infinite;
+}
+.viewer-skeleton.hidden{ display:none; }
+@keyframes enjoyShimmer{ 0%{ background-position:180% 0; } 100%{ background-position:-20% 0; } }
+.viewer-spinner-wrap{
+  position:absolute; inset:0; z-index:3; display:flex; align-items:center; justify-content:center;
+  pointer-events:none; opacity:1; transition:opacity .18s ease;
+}
+.viewer-spinner-wrap.hidden{ opacity:0; }
+.viewer-spinner{
+  width:32px; height:32px; border-radius:50%; display:inline-block;
+  border:2.5px solid rgba(255,255,255,.28); border-top-color:#fff;
+  animation:enjoySpin .65s linear infinite;
+  filter:drop-shadow(0 1px 3px rgba(0,0,0,.35));
+}
+/* Caption/mood/meta/delete float over the bottom of the photo on their own
+   gradient scrim, same as the top bar — the image never resizes to make
+   room for this, so every photo fills the same frame whether it has a
+   three-line caption or none at all. */
+.viewer-info{
+  position:absolute; left:0; right:0; bottom:0; z-index:4;
+  padding:44px 20px calc(18px + env(safe-area-inset-bottom));
+  background:linear-gradient(to top, rgba(0,0,0,.68) 0%, rgba(0,0,0,.4) 50%, rgba(0,0,0,0) 100%);
+  pointer-events:none;
+}
+.viewer-info > *{ pointer-events:auto; }
+.viewer-caption{
+  font-family:'Fraunces',serif; font-style:italic; font-size:16px; color:var(--white); margin-bottom:6px;
+  text-shadow:0 1px 4px rgba(0,0,0,.4);
+}
+.viewer-mood{ font-size:13px; color:rgba(255,255,255,0.85); margin-bottom:4px; text-shadow:0 1px 4px rgba(0,0,0,.4); }
+.viewer-meta{ font-size:12px; color:rgba(255,255,255,0.65); margin-bottom:14px; text-shadow:0 1px 4px rgba(0,0,0,.4); }
+/* Compact pill instead of a stark full-width bar — reads as a quiet
+   secondary action floating on the photo, not a jarring block under it. */
 .viewer-delete-btn{
-  width:100%; background:transparent; border:1px solid rgba(255,255,255,0.3); color:var(--white);
-  border-radius:14px; padding:13px 20px; font-weight:700; font-size:15px; cursor:pointer; font-family:'Manrope',sans-serif;
+  display:inline-flex; align-items:center; justify-content:center; gap:6px; width:auto;
+  background:rgba(0,0,0,0.32); border:1px solid rgba(255,255,255,0.28); color:var(--white);
+  border-radius:999px; padding:10px 18px; font-weight:600; font-size:13.5px; cursor:pointer; font-family:'Manrope',sans-serif;
   transition:background-color .15s ease, color .15s ease, border-color .15s ease, transform .15s ease;
-  --ripple-color: rgba(255,255,255,.3);
+  --ripple-color: rgba(255,255,255,.3); backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px);
 }
+.viewer-delete-btn:hover{ background:rgba(0,0,0,0.46); }
 .viewer-delete-btn.armed{ background:var(--white); color:var(--black); border-color:var(--white); --ripple-color: rgba(17,17,17,.16); }
 .viewer-delete-btn:disabled{ opacity:0.6; }
