@@ -701,20 +701,42 @@ function buildViewerSlides() {
   return slides;
 }
 
-// ---------- Viewer: load the current photo, fresh, when it's shown ----------
-// No cross-slide caching or background preloading — every slide fetches its
-// own photo the moment it's actually viewed. That avoids a stale/incorrect
-// cache entry ever causing one photo to flash up on the wrong slide.
-function loadViewerImage(url) {
-  return new Promise((resolve) => {
-    if (!url) { resolve(false); return; }
+// ---------- Viewer: quietly preload the next/prev photo in the background,
+// keyed strictly per-slide-object (never by URL) and scoped to just the
+// currently-open viewer session ----------
+// Why per-slide-object and not a shared URL cache: that's what caused the
+// earlier bug where a photo could show up on the wrong slide. Here, each
+// slide object gets its own dedicated entry, and renderViewerSlide only
+// ever assigns `slide.imageUrl` for the exact slide it's currently
+// rendering — so a background preload can only ever speed up its own
+// slide, never bleed into a different one. If a slide's preload hasn't
+// finished by the time the user actually swipes to it, we simply wait on
+// that same entry's promise and show the spinner/skeleton loader until it
+// resolves — the photo is never shown until it's confirmed loaded.
+let preloadCache = new Map(); // slide -> { ready, promise }
+function canPreload(s) { return s && !(s.isPrivate && !unlockedIds.has(s.lockKey)); }
+function ensureSlideLoad(slide, priority) {
+  if (!slide || !slide.imageUrl) return null;
+  let entry = preloadCache.get(slide);
+  if (entry) return entry;
+  entry = { ready: false, promise: null };
+  entry.promise = new Promise((resolve) => {
     const img = new Image();
     img.decoding = 'async';
-    if ('fetchPriority' in img) img.fetchPriority = 'high';
-    img.onload = () => resolve(true);
+    if (priority && 'fetchPriority' in img) img.fetchPriority = priority;
+    img.onload = () => { entry.ready = true; resolve(true); };
     img.onerror = () => resolve(false);
-    img.src = url;
+    img.src = slide.imageUrl;
   });
+  preloadCache.set(slide, entry);
+  return entry;
+}
+// Only the immediate next/prev slide — kept deliberately narrow so it's
+// fast and predictable rather than warming a whole album in the background.
+function preloadNeighbors(index) {
+  const prev = viewerEntries[index - 1], next = viewerEntries[index + 1];
+  if (canPreload(prev)) ensureSlideLoad(prev, 'low');
+  if (canPreload(next)) ensureSlideLoad(next, 'low');
 }
 
 // ---------- Viewer: open + render the current slide (locked or not) ----------
@@ -722,6 +744,7 @@ function openViewer(entry) {
   viewerEntries = buildViewerSlides();
   viewerIndex = viewerEntries.findIndex(s => s.kind === entry.kind && s.parentId === entry.id);
   if (viewerIndex === -1) viewerIndex = 0;
+  preloadCache = new Map(); // fresh cache per session — nothing carries over from a previous open
   resetViewerTrack();
   renderViewerSlide();
   toggle('viewerModal', true);
@@ -755,10 +778,8 @@ function renderViewerSlide() {
   // Show a soft blurred version of THIS photo (if we have a thumbnail for
   // it) plus a spinner on top — the same blur-up + spinner pattern Google
   // Photos uses — then crossfade to the sharp full-res image the instant
-  // it's ready. Every slide loads fresh here; nothing is assumed to
-  // already be downloaded, so a slide can never show a photo left over
-  // from a different one. If there's no thumbnail to blur up, a shimmering
-  // skeleton card fills that same role so the frame is never plain black.
+  // it's ready. If there's no thumbnail to blur up, a shimmering skeleton
+  // card fills that same role so the frame is never plain black.
   if (slide.thumbUrl && slide.thumbUrl !== slide.imageUrl) {
     viewerImgThumb.src = slide.thumbUrl;
     viewerImgThumb.classList.remove('hidden');
@@ -767,19 +788,34 @@ function renderViewerSlide() {
     viewerImgThumb.classList.add('hidden');
     viewerSkeleton.classList.remove('hidden');
   }
-  spinnerWrap.classList.remove('hidden');
-  loadViewerImage(slide.imageUrl).then((ok) => {
+
+  // If this slide was already being quietly preloaded in the background,
+  // reuse that exact entry instead of firing a second request for it.
+  const entry = ensureSlideLoad(slide, 'high');
+  const showLoaded = () => {
     if (viewerEntries[viewerIndex] !== slide) return; // user already swiped elsewhere
     spinnerWrap.classList.add('hidden');
-    if (ok) {
-      viewerImg.src = slide.imageUrl;
-      viewerImg.classList.add('loaded');
-      viewerImgThumb.classList.add('hidden');
-      viewerSkeleton.classList.add('hidden');
-    }
-    // On failure the spinner clears and the blurred thumb/skeleton (if any)
-    // stays as a graceful fallback instead of leaving a broken/blank frame.
-  });
+    viewerImg.src = slide.imageUrl;
+    viewerImg.classList.add('loaded');
+    viewerImgThumb.classList.add('hidden');
+    viewerSkeleton.classList.add('hidden');
+  };
+  if (entry.ready) {
+    // The background preload already finished — show it immediately, no
+    // spinner, no repeated request, no chance of a stale/wrong photo since
+    // this is that exact slide's own dedicated entry.
+    showLoaded();
+  } else {
+    // Not ready yet: never fall back to showing anything else while we
+    // wait — keep the spinner/skeleton up and swap in the real photo the
+    // instant this slide's own load finishes.
+    spinnerWrap.classList.remove('hidden');
+    entry.promise.then((ok) => {
+      if (!ok) { if (viewerEntries[viewerIndex] === slide) spinnerWrap.classList.add('hidden'); return; }
+      showLoaded();
+    });
+  }
+  preloadNeighbors(viewerIndex);
 
   const captionEl = document.getElementById('viewerCaption');
   captionEl.textContent = slide.caption || '';
