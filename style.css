@@ -382,23 +382,22 @@ input[type=checkbox]:checked::after{
   transform:translate3d(-33.3334%,0,0); will-change:transform;
 }
 .viewer-pane{ flex:0 0 33.3334%; height:100%; position:relative; min-width:0; }
-/* An overlay, not a layout sibling — it floats on top of the (still-active)
-   track underneath instead of replacing it, so swiping keeps working while
-   a locked photo is on screen. Sits below the top bar's z-index so close is
-   always reachable, but above everything else in the viewer. */
-.viewer-lock-gate{
-  position:absolute; inset:0; z-index:8; background:var(--black);
+/* Lives inside its own pane (see .viewer-pane), not as a page-level overlay
+   — that's what lets it slide with the drag exactly like a photo would,
+   instead of popping in only once a swipe finishes. */
+.viewer-pane-lock{
+  position:absolute; inset:0; z-index:3; background:var(--black);
   display:flex; flex-direction:column; align-items:center; justify-content:center;
   gap:16px; padding:24px; color:var(--white); text-align:center;
 }
-.viewer-lock-gate.hidden{ display:none; }
-.viewer-lock-gate .lock-glyph{ color:rgba(255,255,255,0.55); }
-.viewer-lock-gate .lock-glyph svg{ width:38px; height:38px; }
+.viewer-pane-lock.hidden{ display:none; }
+.viewer-pane-lock .lock-glyph{ color:rgba(255,255,255,0.55); }
+.viewer-pane-lock .lock-glyph svg{ width:38px; height:38px; }
 .viewer-passcode-field{ width:100%; max-width:260px; }
 .viewer-passcode-field input{ text-align:center; letter-spacing:8px; font-size:20px; }
 .viewer-passcode-field .pw-toggle{ color:rgba(255,255,255,0.6); }
 .viewer-passcode-field .pw-toggle:hover{ color:var(--white); }
-.viewer-lock-gate .error-msg{ color:rgba(255,255,255,0.85); }
+.viewer-pane-lock .error-msg{ color:rgba(255,255,255,0.85); }
 /* Floats over the photo instead of sitting in a solid bar above it, so the
    image area is identical for every photo — this is the native Photos-app
    pattern (controls float on a gradient scrim, the image owns the screen). */

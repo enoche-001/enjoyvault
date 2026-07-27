@@ -374,16 +374,18 @@ function renderViewerSlide() {
 // slide transition or springs back to center — same feel as the stock
 // Photos app, just without ever going through a blank/black frame.
 const viewerTrackEl = document.getElementById('viewerTrack');
-const CENTER_PCT = -33.3334; // track sits here when the middle pane is in view
+const viewerViewportEl = document.getElementById('viewerViewport');
+function paneWidthPx() { return viewerViewportEl.clientWidth; }
+function centerPx() { return -paneWidthPx(); } // track sits here when the middle pane is in view
 
 function resetViewerTrack() {
   viewerTrackEl.style.transition = 'none';
-  viewerTrackEl.style.transform = `translate3d(${CENTER_PCT}%, 0, 0)`;
+  viewerTrackEl.style.transform = `translate3d(${centerPx()}px, 0, 0)`;
 }
 
 function springBackViewerTrack() {
   viewerTrackEl.style.transition = 'transform .3s cubic-bezier(.22,.61,.36,1)';
-  viewerTrackEl.style.transform = `translate3d(${CENTER_PCT}%, 0, 0)`;
+  viewerTrackEl.style.transform = `translate3d(${centerPx()}px, 0, 0)`;
 }
 
 // direction: 1 = next photo, -1 = previous photo
@@ -391,9 +393,9 @@ function animateViewerSlide(direction) {
   const canMove = direction === 1 ? viewerIndex < viewerEntries.length - 1 : viewerIndex > 0;
   if (!canMove) { springBackViewerTrack(); return; }
 
-  const targetPct = direction === 1 ? CENTER_PCT - 33.3334 : CENTER_PCT + 33.3334;
+  const targetPx = centerPx() - direction * paneWidthPx();
   viewerTrackEl.style.transition = 'transform .26s cubic-bezier(.22,.61,.36,1)';
-  viewerTrackEl.style.transform = `translate3d(${targetPct}%, 0, 0)`;
+  viewerTrackEl.style.transform = `translate3d(${targetPx}px, 0, 0)`;
 
   const onDone = () => {
     viewerTrackEl.removeEventListener('transitionend', onDone);
@@ -421,7 +423,7 @@ function animateViewerSlide(direction) {
     // — combined with the order change above, this happens in one frame so
     // nothing visibly jumps.
     viewerTrackEl.style.transition = 'none';
-    viewerTrackEl.style.transform = `translate3d(${CENTER_PCT}%, 0, 0)`;
+    viewerTrackEl.style.transform = `translate3d(${centerPx()}px, 0, 0)`;
   };
   viewerTrackEl.addEventListener('transitionend', onDone, { once: true });
 }
@@ -432,6 +434,12 @@ function showPrevInViewer() { animateViewerSlide(-1); }
 (function setupViewerSwipe() {
   const el = document.getElementById('viewerModal');
   let startX = 0, startY = 0, tracking = false, dragging = false;
+  let dragBasePx = 0, latestDx = 0, rafPending = false;
+
+  function flushDrag() {
+    rafPending = false;
+    viewerTrackEl.style.transform = `translate3d(${dragBasePx + latestDx}px, 0, 0)`;
+  }
 
   el.addEventListener('touchstart', (e) => {
     if (e.touches.length !== 1) { tracking = false; return; }
@@ -445,10 +453,14 @@ function showPrevInViewer() { animateViewerSlide(-1); }
     if (!tracking || e.touches.length !== 1) return;
     const dx = e.touches[0].clientX - startX;
     const dy = e.touches[0].clientY - startY;
-    if (!dragging && Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) dragging = true;
+    if (!dragging && Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) {
+      dragging = true;
+      dragBasePx = centerPx();
+      viewerTrackEl.style.transition = 'none'; // set once, not on every move
+    }
     if (dragging) {
-      viewerTrackEl.style.transition = 'none';
-      viewerTrackEl.style.transform = `translate3d(calc(${CENTER_PCT}% + ${dx}px), 0, 0)`;
+      latestDx = dx;
+      if (!rafPending) { rafPending = true; requestAnimationFrame(flushDrag); }
     }
   }, { passive: true });
 
