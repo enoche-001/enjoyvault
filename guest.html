@@ -38,12 +38,38 @@
     </button>
     <button class="viewer-icon" data-close="viewerModal" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></button>
   </div>
+  <!-- Three swappable "panes" sit side by side in a track; the prev/next
+       panes are always pre-loaded with their neighbor photo, so dragging
+       reveals the real next/previous image immediately instead of a black
+       gap. -->
   <div id="viewerContent">
-    <div class="viewer-zoom-wrap" id="viewerZoomWrap">
-      <div class="viewer-skeleton hidden" id="viewerSkeleton"></div>
-      <img id="viewerImgThumb" class="viewer-img-thumb hidden" alt="" aria-hidden="true">
-      <img id="viewerImg" src="" alt="" decoding="async" fetchpriority="high">
-      <div class="viewer-spinner-wrap hidden" id="viewerSpinnerWrap"><span class="viewer-spinner"></span></div>
+    <div class="viewer-viewport" id="viewerViewport">
+      <div class="viewer-track" id="viewerTrack">
+        <div class="viewer-pane" id="viewerPane0">
+          <div class="viewer-zoom-wrap">
+            <div class="viewer-skeleton hidden"></div>
+            <img class="viewer-img-thumb hidden" alt="" aria-hidden="true">
+            <img class="viewer-img" alt="" decoding="async" fetchpriority="high">
+            <div class="viewer-spinner-wrap hidden"><span class="viewer-spinner"></span></div>
+          </div>
+        </div>
+        <div class="viewer-pane" id="viewerPane1">
+          <div class="viewer-zoom-wrap">
+            <div class="viewer-skeleton hidden"></div>
+            <img class="viewer-img-thumb hidden" alt="" aria-hidden="true">
+            <img class="viewer-img" alt="" decoding="async" fetchpriority="high">
+            <div class="viewer-spinner-wrap hidden"><span class="viewer-spinner"></span></div>
+          </div>
+        </div>
+        <div class="viewer-pane" id="viewerPane2">
+          <div class="viewer-zoom-wrap">
+            <div class="viewer-skeleton hidden"></div>
+            <img class="viewer-img-thumb hidden" alt="" aria-hidden="true">
+            <img class="viewer-img" alt="" decoding="async" fetchpriority="high">
+            <div class="viewer-spinner-wrap hidden"><span class="viewer-spinner"></span></div>
+          </div>
+        </div>
+      </div>
     </div>
     <div class="viewer-info">
       <div class="viewer-caption" id="viewerCaption"></div>
@@ -232,107 +258,73 @@ function buildViewerSlides() {
   return slides;
 }
 
-// ---------- Viewer: quietly preload the next/prev photo in the background,
-// keyed strictly per-slide-object (never by URL) and scoped to just the
-// currently-open viewer session — same approach as the dashboard. Each
-// slide object gets its own dedicated entry, and renderViewerSlide only
-// ever assigns `slide.imageUrl` for the exact slide it's currently
-// rendering, so a background preload can only ever speed up its own
-// slide, never bleed into a different one. If a slide's preload hasn't
-// finished by the time the user actually swipes to it, we simply wait on
-// that same entry's promise and show the spinner/skeleton loader until it
-// resolves — the photo is never shown until it's confirmed loaded.
-let preloadCache = new Map(); // slide -> { ready, promise }
-function ensureSlideLoad(slide, priority) {
-  if (!slide || !slide.imageUrl) return null;
-  let entry = preloadCache.get(slide);
-  if (entry) return entry;
-  entry = { ready: false, promise: null };
-  entry.promise = new Promise((resolve) => {
-    const img = new Image();
-    img.decoding = 'async';
-    if (priority && 'fetchPriority' in img) img.fetchPriority = priority;
-    img.onload = () => { entry.ready = true; resolve(true); };
-    img.onerror = () => resolve(false);
-    img.src = slide.imageUrl;
-  });
-  preloadCache.set(slide, entry);
-  return entry;
-}
-// Only the immediate next/prev slide — kept deliberately narrow so it's
-// fast and predictable rather than warming a whole album in the background.
-function preloadNeighbors(index) {
-  const prev = viewerEntries[index - 1], next = viewerEntries[index + 1];
-  if (prev) ensureSlideLoad(prev, 'low');
-  if (next) ensureSlideLoad(next, 'low');
+// ---------- Viewer: the 3-pane track ----------
+// Three physical pane elements sit side by side. Which one is visually
+// "prev" / "current" / "next" is controlled by CSS `order`, not DOM
+// position — that's what lets us relabel roles after a swipe completes
+// without moving any nodes or reloading the photo the user is currently
+// looking at. Only the pane that just scrolled fully off-screen ever gets
+// fresh content loaded into it, and it's always off-screen while it loads.
+const panePool = [
+  document.getElementById('viewerPane0'),
+  document.getElementById('viewerPane1'),
+  document.getElementById('viewerPane2')
+];
+let roleAssign = { prev: 0, current: 1, next: 2 }; // pane index for each role
+function paneFor(role) { return panePool[roleAssign[role]]; }
+function applyPaneOrder() {
+  panePool[roleAssign.prev].style.order = 0;
+  panePool[roleAssign.current].style.order = 1;
+  panePool[roleAssign.next].style.order = 2;
 }
 
-function openViewer(entry) {
-  viewerEntries = buildViewerSlides();
-  viewerIndex = viewerEntries.findIndex(s => s.kind === entry.kind && s.parentId === entry.id);
-  if (viewerIndex === -1) viewerIndex = 0;
-  preloadCache = new Map(); // fresh cache per session — nothing carries over from a previous open
-  resetViewerTrack();
-  renderViewerSlide();
-  toggle('viewerModal', true);
-}
+// Loads (or clears) a single pane's photo. Safe to call on an off-screen
+// pane at any time — the slide-image simply streams in while hidden and is
+// already sitting there, decoded, by the time a swipe reveals it.
+function renderPaneImage(paneEl, slide) {
+  const img = paneEl.querySelector('.viewer-img');
+  const thumb = paneEl.querySelector('.viewer-img-thumb');
+  const skeleton = paneEl.querySelector('.viewer-skeleton');
+  const spinnerWrap = paneEl.querySelector('.viewer-spinner-wrap');
 
-function renderViewerSlide() {
-  const slide = viewerEntries[viewerIndex];
-  if (!slide) return;
+  paneEl._slide = slide || null;
+  img.onload = null;
+  img.onerror = null;
+  img.classList.remove('loaded');
+  thumb.classList.add('hidden');
+  skeleton.classList.add('hidden');
+  spinnerWrap.classList.add('hidden');
 
-  const viewerImg = document.getElementById('viewerImg');
-  const viewerImgThumb = document.getElementById('viewerImgThumb');
-  const viewerSkeleton = document.getElementById('viewerSkeleton');
-  const spinnerWrap = document.getElementById('viewerSpinnerWrap');
+  if (!slide) { img.removeAttribute('src'); return; }
 
-  // Hide the previously-shown full-res photo immediately (opacity, not
-  // display) — this is what stops the outgoing slide from lingering on
-  // screen while the next one loads.
-  viewerImg.classList.remove('loaded');
-
-  // Show a soft blurred version of THIS photo (if we have a thumbnail for
-  // it) plus a spinner on top — the same blur-up + spinner pattern Google
-  // Photos uses — then crossfade to the sharp full-res image the instant
-  // it's ready. If there's no thumbnail to blur up, a shimmering skeleton
-  // card fills that same role so the frame is never plain black.
+  // Soft blurred version of this photo (if we have a thumbnail), same
+  // blur-up + spinner pattern Google Photos uses, then crossfade to the
+  // sharp full-res image the instant it's ready. No thumbnail → shimmering
+  // skeleton fills that role instead so the pane is never plain black.
   if (slide.thumbUrl && slide.thumbUrl !== slide.imageUrl) {
-    viewerImgThumb.src = slide.thumbUrl;
-    viewerImgThumb.classList.remove('hidden');
-    viewerSkeleton.classList.add('hidden');
+    thumb.src = slide.thumbUrl;
+    thumb.classList.remove('hidden');
   } else {
-    viewerImgThumb.classList.add('hidden');
-    viewerSkeleton.classList.remove('hidden');
+    skeleton.classList.remove('hidden');
   }
 
-  // If this slide was already being quietly preloaded in the background,
-  // reuse that exact entry instead of firing a second request for it.
-  const entry = ensureSlideLoad(slide, 'high');
-  const showLoaded = () => {
-    if (viewerEntries[viewerIndex] !== slide) return; // user already swiped elsewhere
+  spinnerWrap.classList.remove('hidden');
+  img.onload = () => {
+    if (paneEl._slide !== slide) return; // pane got recycled before this resolved
+    img.classList.add('loaded');
+    thumb.classList.add('hidden');
+    skeleton.classList.add('hidden');
     spinnerWrap.classList.add('hidden');
-    viewerImg.src = slide.imageUrl;
-    viewerImg.classList.add('loaded');
-    viewerImgThumb.classList.add('hidden');
-    viewerSkeleton.classList.add('hidden');
   };
-  if (entry.ready) {
-    // The background preload already finished — show it immediately, no
-    // spinner, no repeated request, no chance of a stale/wrong photo since
-    // this is that exact slide's own dedicated entry.
-    showLoaded();
-  } else {
-    // Not ready yet: never fall back to showing anything else while we
-    // wait — keep the spinner/skeleton up and swap in the real photo the
-    // instant this slide's own load finishes.
-    spinnerWrap.classList.remove('hidden');
-    entry.promise.then((ok) => {
-      if (!ok) { if (viewerEntries[viewerIndex] === slide) spinnerWrap.classList.add('hidden'); return; }
-      showLoaded();
-    });
-  }
-  preloadNeighbors(viewerIndex);
+  img.onerror = () => {
+    if (paneEl._slide === slide) spinnerWrap.classList.add('hidden');
+  };
+  img.src = slide.imageUrl;
+}
 
+// Updates the fixed caption/mood/meta overlay, which lives outside the
+// sliding track and always describes whatever is centered.
+function renderCenterInfo(slide) {
   const captionEl = document.getElementById('viewerCaption');
   captionEl.textContent = slide.caption || '';
   captionEl.style.display = slide.caption ? 'block' : 'none';
@@ -348,21 +340,50 @@ function renderViewerSlide() {
   document.getElementById('viewerMeta').textContent = parts.join(' · ');
 }
 
+function openViewer(entry) {
+  viewerEntries = buildViewerSlides();
+  viewerIndex = viewerEntries.findIndex(s => s.kind === entry.kind && s.parentId === entry.id);
+  if (viewerIndex === -1) viewerIndex = 0;
+  roleAssign = { prev: 0, current: 1, next: 2 }; // fresh mapping per session
+  applyPaneOrder();
+  resetViewerTrack();
+  renderViewerSlide();
+  toggle('viewerModal', true);
+}
+
+// Full rebuild of all three panes for the current viewerIndex. Used for
+// entry points that aren't mid-gesture (just opening the viewer here) —
+// the fast swipe path below never calls this, so the photo in view never
+// reloads.
+function renderViewerSlide() {
+  const slide = viewerEntries[viewerIndex];
+  if (!slide) return;
+
+  renderPaneImage(paneFor('prev'), viewerEntries[viewerIndex - 1]);
+  renderPaneImage(paneFor('current'), slide);
+  renderPaneImage(paneFor('next'), viewerEntries[viewerIndex + 1]);
+
+  renderCenterInfo(slide);
+}
+
 // ---------- Viewer: swipe left/right between slides ----------
-// #viewerContent (image + caption together) is dragged live with the finger,
-// then either snaps the rest of the way into a full native slide transition
-// or springs back to center — same feel as the stock Photos app.
-const viewerTrackEl = document.getElementById('viewerContent');
+// #viewerTrack holds all 3 panes and is dragged live with the finger — since
+// the prev/next panes already have their photo loaded, whichever one the
+// finger is revealing is the real next/previous image the whole time, not a
+// placeholder. On release it either snaps the rest of the way into a full
+// slide transition or springs back to center — same feel as the stock
+// Photos app, just without ever going through a blank/black frame.
+const viewerTrackEl = document.getElementById('viewerTrack');
+const CENTER_PCT = -33.3334; // track sits here when the middle pane is in view
 
 function resetViewerTrack() {
   viewerTrackEl.style.transition = 'none';
-  viewerTrackEl.style.transform = 'translateX(0)';
-  viewerTrackEl.style.opacity = '1';
+  viewerTrackEl.style.transform = `translate3d(${CENTER_PCT}%, 0, 0)`;
 }
 
 function springBackViewerTrack() {
   viewerTrackEl.style.transition = 'transform .3s cubic-bezier(.22,.61,.36,1)';
-  viewerTrackEl.style.transform = 'translateX(0)';
+  viewerTrackEl.style.transform = `translate3d(${CENTER_PCT}%, 0, 0)`;
 }
 
 // direction: 1 = next photo, -1 = previous photo
@@ -370,26 +391,39 @@ function animateViewerSlide(direction) {
   const canMove = direction === 1 ? viewerIndex < viewerEntries.length - 1 : viewerIndex > 0;
   if (!canMove) { springBackViewerTrack(); return; }
 
-  viewerTrackEl.style.transition = 'transform .22s cubic-bezier(.4,0,1,1), opacity .22s ease';
-  viewerTrackEl.style.transform = `translateX(${direction === 1 ? '-100%' : '100%'})`;
-  viewerTrackEl.style.opacity = '0';
+  const targetPct = direction === 1 ? CENTER_PCT - 33.3334 : CENTER_PCT + 33.3334;
+  viewerTrackEl.style.transition = 'transform .26s cubic-bezier(.22,.61,.36,1)';
+  viewerTrackEl.style.transform = `translate3d(${targetPct}%, 0, 0)`;
 
-  const onExitDone = () => {
-    viewerTrackEl.removeEventListener('transitionend', onExitDone);
+  const onDone = () => {
+    viewerTrackEl.removeEventListener('transitionend', onDone);
     viewerIndex += direction;
-    renderViewerSlide();
 
-    // Place the new slide off-screen on the entering side with no transition,
-    // then release it back to center — this is what produces the "next
-    // picture slides in" motion instead of just fading the old one out.
+    // Relabel roles: the pane that just scrolled into center stays exactly
+    // as it is (no reload, no flash on the photo the user is looking at).
+    // Only the pane now fully off-screen gets recycled with fresh content
+    // for whatever comes after it, ready for the next swipe.
+    const { prev, current, next } = roleAssign;
+    let recycledIdx;
+    if (direction === 1) {
+      roleAssign = { prev: current, current: next, next: prev };
+      recycledIdx = prev;
+      renderPaneImage(panePool[recycledIdx], viewerEntries[viewerIndex + 1]);
+    } else {
+      roleAssign = { prev: next, current: prev, next: current };
+      recycledIdx = next;
+      renderPaneImage(panePool[recycledIdx], viewerEntries[viewerIndex - 1]);
+    }
+    applyPaneOrder();
+    renderCenterInfo(viewerEntries[viewerIndex]);
+
+    // Snap the track back to the same visual center position, no transition
+    // — combined with the order change above, this happens in one frame so
+    // nothing visibly jumps.
     viewerTrackEl.style.transition = 'none';
-    viewerTrackEl.style.transform = `translateX(${direction === 1 ? '100%' : '-100%'})`;
-    void viewerTrackEl.offsetWidth; // force reflow so the jump above isn't animated
-    viewerTrackEl.style.transition = 'transform .3s cubic-bezier(.22,.61,.36,1), opacity .3s ease';
-    viewerTrackEl.style.transform = 'translateX(0)';
-    viewerTrackEl.style.opacity = '1';
+    viewerTrackEl.style.transform = `translate3d(${CENTER_PCT}%, 0, 0)`;
   };
-  viewerTrackEl.addEventListener('transitionend', onExitDone, { once: true });
+  viewerTrackEl.addEventListener('transitionend', onDone, { once: true });
 }
 
 function showNextInViewer() { animateViewerSlide(1); }
@@ -414,7 +448,7 @@ function showPrevInViewer() { animateViewerSlide(-1); }
     if (!dragging && Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) dragging = true;
     if (dragging) {
       viewerTrackEl.style.transition = 'none';
-      viewerTrackEl.style.transform = `translateX(${dx}px)`;
+      viewerTrackEl.style.transform = `translate3d(calc(${CENTER_PCT}% + ${dx}px), 0, 0)`;
     }
   }, { passive: true });
 
