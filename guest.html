@@ -384,7 +384,7 @@ function resetViewerTrack() {
 }
 
 function springBackViewerTrack() {
-  viewerTrackEl.style.transition = 'transform .3s cubic-bezier(.22,.61,.36,1)';
+  viewerTrackEl.style.transition = 'transform .16s cubic-bezier(.22,.61,.36,1)';
   viewerTrackEl.style.transform = `translate3d(${centerPx()}px, 0, 0)`;
 }
 
@@ -394,7 +394,7 @@ function animateViewerSlide(direction) {
   if (!canMove) { springBackViewerTrack(); return; }
 
   const targetPx = centerPx() - direction * paneWidthPx();
-  viewerTrackEl.style.transition = 'transform .26s cubic-bezier(.22,.61,.36,1)';
+  viewerTrackEl.style.transition = 'transform .14s cubic-bezier(.22,.61,.36,1)';
   viewerTrackEl.style.transform = `translate3d(${targetPx}px, 0, 0)`;
 
   const onDone = () => {
@@ -453,7 +453,7 @@ function showPrevInViewer() { animateViewerSlide(-1); }
     if (!tracking || e.touches.length !== 1) return;
     const dx = e.touches[0].clientX - startX;
     const dy = e.touches[0].clientY - startY;
-    if (!dragging && Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) {
+    if (!dragging && Math.abs(dx) > 3 && Math.abs(dx) > Math.abs(dy)) {
       dragging = true;
       dragBasePx = centerPx();
       viewerTrackEl.style.transition = 'none'; // set once, not on every move
@@ -471,7 +471,7 @@ function showPrevInViewer() { animateViewerSlide(-1); }
     dragging = false;
     const dx = e.changedTouches[0].clientX - startX;
     const dy = e.changedTouches[0].clientY - startY;
-    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+    if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.5) {
       if (dx < 0) animateViewerSlide(1); else animateViewerSlide(-1);
     } else {
       springBackViewerTrack();
@@ -562,6 +562,13 @@ function showFeedError(err) {
 // the way native apps confirm a touch landed. Pure visual layer — never
 // interferes with the element's real click handler.
 (function () {
+  // A real (non-passive-only-listener) touchstart on the document is a
+  // long-standing, well-known fix for the tap-registers-late / needs-two-
+  // taps bug some embedded WebViews (e.g. the in-app browser inside
+  // WhatsApp, Facebook, Instagram) still have, even though standalone
+  // Chrome doesn't need it. Doesn't do anything itself — just present.
+  document.addEventListener('touchstart', () => {}, { passive: true });
+
   const SELECTOR = '.btn, .icon-btn, .fab, .viewer-icon, .close-x, .pw-toggle, .tag-chip, .btn-load-more, .card';
   document.addEventListener('pointerdown', (e) => {
     const el = e.target.closest(SELECTOR);

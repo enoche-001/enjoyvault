@@ -785,6 +785,7 @@ function renderPaneContent(paneEl, slide) {
   const lockEl = paneEl.querySelector('.viewer-pane-lock');
 
   paneEl._slide = slide || null;
+  paneEl.dataset.lastAttempt = '';
   img.onload = null;
   img.onerror = null;
   img.classList.remove('loaded');
@@ -867,6 +868,10 @@ function settleInfoUI(slide) {
 }
 
 // ---------- Viewer: open + render the current slide (locked or not) ----------
+// cachedPasscode: the real stored passcode, fetched once per viewer-open
+// session (not once per keystroke) so auto-verify below can compare against
+// its exact length instantly, no network round-trip per digit typed.
+let cachedPasscode = null;
 function openViewer(entry) {
   viewerEntries = buildViewerSlides();
   viewerIndex = viewerEntries.findIndex(s => s.kind === entry.kind && s.parentId === entry.id);
@@ -876,6 +881,10 @@ function openViewer(entry) {
   resetViewerTrack();
   renderViewerSlide();
   toggle('viewerModal', true);
+  cachedPasscode = null;
+  getDoc(doc(db, 'settings', 'app')).then(snap => {
+    cachedPasscode = snap.exists() ? (snap.data().passcode || null) : null;
+  }).catch(() => {});
 }
 
 // Full rebuild of all three panes for the current viewerIndex. Used for
@@ -902,7 +911,37 @@ function renderViewerSlide() {
 // lockKey opens up at once, not just the current slide. The Unlock button
 // and passcode field are tripled now (one per pane), so these are delegated
 // listeners on the track rather than a single element's onclick.
-document.getElementById('viewerTrack').addEventListener('click', async (e) => {
+async function attemptViewerUnlock(paneEl, slide) {
+  const input = paneEl.querySelector('.viewer-passcode-input');
+  const errEl = paneEl.querySelector('.viewer-passcode-error');
+  const entered = input.value.trim();
+  if (paneEl.dataset.verifying === '1') return; // already checking this exact attempt
+  paneEl.dataset.verifying = '1';
+
+  let realCode = cachedPasscode;
+  if (realCode === null) {
+    const settingsSnap = await getDoc(doc(db, 'settings', 'app'));
+    realCode = settingsSnap.exists() ? (settingsSnap.data().passcode || null) : null;
+    cachedPasscode = realCode;
+  }
+  paneEl.dataset.verifying = '';
+
+  if (!realCode) { errEl.textContent = 'No passcode set yet — set one in Settings first.'; return; }
+  if (entered !== realCode) { errEl.textContent = 'Wrong passcode.'; return; }
+
+  errEl.textContent = '';
+  unlockedIds.add(slide.lockKey);
+  // Every pane currently showing a photo from this same lockKey unlocks at
+  // once (e.g. the neighbor pane might be another photo from the same
+  // locked album) — refresh each of those, plus the info bar if the
+  // centered slide is one of them.
+  panePool.forEach(p => { if (p._slide && p._slide.lockKey === slide.lockKey) renderPaneContent(p, p._slide); });
+  const current = viewerEntries[viewerIndex];
+  if (current && current.lockKey === slide.lockKey) settleInfoUI(current);
+  renderFeed();
+}
+
+document.getElementById('viewerTrack').addEventListener('click', (e) => {
   const toggleBtn = e.target.closest('.viewer-pw-toggle');
   if (toggleBtn) {
     toggleBtn.closest('.pw-field').querySelector('.viewer-passcode-input').classList.toggle('masked-numeric');
@@ -914,24 +953,27 @@ document.getElementById('viewerTrack').addEventListener('click', async (e) => {
   const paneEl = unlockBtn.closest('.viewer-pane');
   const slide = paneEl && paneEl._slide;
   if (!slide) return;
+  attemptViewerUnlock(paneEl, slide);
+});
 
-  const input = paneEl.querySelector('.viewer-passcode-input');
-  const errEl = paneEl.querySelector('.viewer-passcode-error');
+// Auto-verify as soon as the passcode looks complete — same instant-verify
+// feel as a PIN app like Opay, no need to also tap Unlock. Compares against
+// the real passcode's actual length (cached above) so this works correctly
+// whether the passcode is 4 digits or longer; falls back to a plain 4 while
+// that's still loading, which covers the common case immediately.
+document.getElementById('viewerTrack').addEventListener('input', (e) => {
+  const input = e.target.closest('.viewer-passcode-input');
+  if (!input) return;
+  const paneEl = input.closest('.viewer-pane');
+  const slide = paneEl && paneEl._slide;
+  if (!slide) return;
   const entered = input.value.trim();
-  const settingsSnap = await getDoc(doc(db, 'settings', 'app'));
-  const realCode = settingsSnap.exists() ? settingsSnap.data().passcode : null;
-  if (!realCode) { errEl.textContent = 'No passcode set yet — set one in Settings first.'; return; }
-  if (entered !== realCode) { errEl.textContent = 'Wrong passcode.'; return; }
-
-  unlockedIds.add(slide.lockKey);
-  // Every pane currently showing a photo from this same lockKey unlocks at
-  // once (e.g. the neighbor pane might be another photo from the same
-  // locked album) — refresh each of those, plus the info bar if the
-  // centered slide is one of them.
-  panePool.forEach(p => { if (p._slide && p._slide.lockKey === slide.lockKey) renderPaneContent(p, p._slide); });
-  const current = viewerEntries[viewerIndex];
-  if (current && current.lockKey === slide.lockKey) settleInfoUI(current);
-  renderFeed();
+  if (entered === paneEl.dataset.lastAttempt) return; // don't re-fire for the same value
+  const expectedLen = cachedPasscode ? cachedPasscode.length : 4;
+  if (entered.length >= expectedLen && entered.length > 0) {
+    paneEl.dataset.lastAttempt = entered;
+    attemptViewerUnlock(paneEl, slide);
+  }
 });
 
 // ---------- Viewer: swipe left/right between slides ----------
@@ -958,7 +1000,7 @@ function resetViewerTrack() {
 }
 
 function springBackViewerTrack() {
-  viewerTrackEl.style.transition = 'transform .3s cubic-bezier(.22,.61,.36,1)';
+  viewerTrackEl.style.transition = 'transform .16s cubic-bezier(.22,.61,.36,1)';
   viewerTrackEl.style.transform = `translate3d(${centerPx()}px, 0, 0)`;
 }
 
@@ -968,7 +1010,7 @@ function animateViewerSlide(direction) {
   if (!canMove) { springBackViewerTrack(); return; }
 
   const targetPx = centerPx() - direction * paneWidthPx();
-  viewerTrackEl.style.transition = 'transform .26s cubic-bezier(.22,.61,.36,1)';
+  viewerTrackEl.style.transition = 'transform .14s cubic-bezier(.22,.61,.36,1)';
   viewerTrackEl.style.transform = `translate3d(${targetPx}px, 0, 0)`;
 
   const onDone = () => {
@@ -1027,7 +1069,7 @@ function showPrevInViewer() { animateViewerSlide(-1); }
     if (!tracking || e.touches.length !== 1) return;
     const dx = e.touches[0].clientX - startX;
     const dy = e.touches[0].clientY - startY;
-    if (!dragging && Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) {
+    if (!dragging && Math.abs(dx) > 3 && Math.abs(dx) > Math.abs(dy)) {
       dragging = true;
       dragBasePx = centerPx();
       viewerTrackEl.style.transition = 'none'; // set once, not on every move
@@ -1045,7 +1087,7 @@ function showPrevInViewer() { animateViewerSlide(-1); }
     dragging = false;
     const dx = e.changedTouches[0].clientX - startX;
     const dy = e.changedTouches[0].clientY - startY;
-    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+    if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.5) {
       if (dx < 0) animateViewerSlide(1); else animateViewerSlide(-1);
     } else {
       springBackViewerTrack();
@@ -1176,6 +1218,13 @@ document.querySelectorAll('[data-close]').forEach(btn => {
 // the way native apps confirm a touch landed. Pure visual layer — never
 // interferes with the element's real click handler.
 (function () {
+  // A real (non-passive-only-listener) touchstart on the document is a
+  // long-standing, well-known fix for the tap-registers-late / needs-two-
+  // taps bug some embedded WebViews (e.g. the in-app browser inside
+  // WhatsApp, Facebook, Instagram) still have, even though standalone
+  // Chrome doesn't need it. Doesn't do anything itself — just present.
+  document.addEventListener('touchstart', () => {}, { passive: true });
+
   const SELECTOR = '.btn, .icon-btn, .fab, .viewer-icon, .close-x, .pw-toggle, .tag-chip, .btn-load-more, .card';
   document.addEventListener('pointerdown', (e) => {
     const el = e.target.closest(SELECTOR);
