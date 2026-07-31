@@ -546,20 +546,18 @@ document.getElementById('submitUpload').onclick = async () => {
   let failCount = 0;
   let lastUploadError = null;
 
-  // Total size of the raw (uncompressed) selection decides how careful we
-  // need to be. ImgBB doesn't publish a per-batch size cap, but it does
-  // rate-limit requests per minute — the bigger the batch, the more likely
-  // back-to-back requests trip that, which is what caused "only 1 of 4
-  // uploads" earlier.
+  // Total size of the raw (uncompressed) selection decides how carefully we
+  // need to space requests out. ImgBB doesn't publish a per-batch size cap,
+  // but it does rate-limit requests per minute — the bigger the batch, the
+  // more likely back-to-back requests trip that, which is what caused
+  // "only 1 of 4 uploads" earlier. We no longer drop quality for big
+  // batches — image quality stays the same no matter how many photos are
+  // selected. Instead, a rate-limited request is retried with backoff (see
+  // uploadToImgBB) until it succeeds, and we pause a little longer every
+  // few photos to give the per-minute limit room to reset.
   const totalMB = files.reduce((sum, f) => sum + f.size, 0) / (1024 * 1024);
-
-  // >32MB total: space uploads out more so we don't burst past the rate
-  // limit. Small batches still get a short gap since even 4 files could
-  // clip it back-to-back.
-  const delayMs = totalMB > 32 ? 900 : 350;
-  // >100MB total: compress harder (smaller max dimension, lower quality)
-  // so each request is faster and lighter on a mobile connection.
-  const [maxDim, quality] = totalMB > 100 ? [1280, 0.7] : [1600, 0.85];
+  const delayMs = totalMB > 32 ? 1000 : 500;
+  const maxDim = 1600, quality = 0.85;
 
   const progressWrap = document.getElementById('uploadProgressWrap');
   const progressFill = document.getElementById('uploadProgressFill');
@@ -572,7 +570,13 @@ document.getElementById('submitUpload').onclick = async () => {
     progressLabel.textContent = `${i + 1} of ${files.length} photos`;
     try {
       const compressed = await compressImage(files[i], maxDim, quality);
-      const { url, thumbUrl } = await uploadToImgBB(compressed);
+      // onRetry fires when a request gets rate-limited — instead of
+      // failing that photo, we wait it out here and keep the user posted
+      // so a paused-for-30-seconds upload doesn't look like it's frozen.
+      const { url, thumbUrl } = await uploadToImgBB(compressed, (attempt, waitMs) => {
+        const secs = Math.round(waitMs / 1000);
+        progressLabel.textContent = `${i + 1} of ${files.length} photos — ImgBB is rate-limiting, retrying in ${secs}s…`;
+      });
       photos.push({ url, thumbUrl });
     } catch (err) {
       failCount++;
@@ -580,7 +584,16 @@ document.getElementById('submitUpload').onclick = async () => {
       lastUploadError = err;
     }
     progressFill.style.width = `${Math.round(((i + 1) / files.length) * 100)}%`;
-    if (i < files.length - 1) await sleep(delayMs);
+    if (i < files.length - 1) {
+      await sleep(delayMs);
+      // Every 5 photos, take a longer breather so a big album gives
+      // ImgBB's per-minute rate limit room to reset before continuing,
+      // rather than relying purely on the retry loop to catch it later.
+      if ((i + 1) % 5 === 0) {
+        progressLabel.textContent = `${i + 1} of ${files.length} photos — pausing briefly to stay under ImgBB's rate limit…`;
+        await sleep(4000);
+      }
+    }
   }
 
   progressWrap.classList.add('hidden');

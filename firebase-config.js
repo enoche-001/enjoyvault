@@ -78,7 +78,11 @@ export function compressImage(file, maxDim = 1600, quality = 0.85, thumbMaxDim =
   ]);
 }
 
-// Uploads one image blob to ImgBB and returns its hosted URL.
+// Uploads one image blob to ImgBB and returns its hosted URL. Tags the
+// thrown error with `.rateLimited = true` when the failure looks like
+// ImgBB's per-minute rate limit (HTTP 429, or an error message that
+// mentions "rate limit"/"too many") so callers can retry those more
+// patiently than a genuine, non-recoverable failure.
 async function uploadOne(blob) {
   const formData = new FormData();
   formData.append('image', blob);
@@ -86,12 +90,46 @@ async function uploadOne(blob) {
     method: 'POST',
     body: formData
   });
-  const data = await res.json();
+  let data;
+  try {
+    data = await res.json();
+  } catch {
+    const err = new Error(`ImgBB: HTTP ${res.status}`);
+    err.rateLimited = res.status === 429;
+    throw err;
+  }
   if (!data.success) {
     const msg = (data.error && data.error.message) || `HTTP ${res.status}`;
-    throw new Error(`ImgBB: ${msg}`);
+    const err = new Error(`ImgBB: ${msg}`);
+    err.rateLimited = res.status === 429 || /rate limit|too many/i.test(msg);
+    throw err;
   }
   return data.data.url;
+}
+
+// Wraps uploadOne with a patient retry loop instead of failing the photo
+// the first time ImgBB hiccups. This is what fixes bulk uploads stalling
+// partway through: instead of one rate-limited request killing that photo,
+// we back off and try again, waiting longer each time, until it goes
+// through. `onRetry(attempt, waitMs)` lets the caller show "waiting to
+// retry…" in the UI instead of the upload silently sitting there.
+async function uploadOneRetrying(blob, onRetry) {
+  const MAX_ATTEMPTS = 12; // with the backoff below, this spans ~10+ minutes worst case
+  let waitMs = 2000;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await uploadOne(blob);
+    } catch (err) {
+      const isLastAttempt = attempt >= MAX_ATTEMPTS;
+      // A non-rate-limit error (bad file, no network at all, etc.) still
+      // gets a couple of quick retries in case it was a one-off blip, but
+      // doesn't get the full patient treatment a rate limit does.
+      if (isLastAttempt || (!err.rateLimited && attempt >= 3)) throw err;
+      if (onRetry) onRetry(attempt, waitMs);
+      await sleep(waitMs);
+      waitMs = Math.min(Math.round(waitMs * 1.7), 30000); // cap the wait at 30s
+    }
+  }
 }
 
 // Uploads both derivatives (thumb + display) for one photo. Two requests
@@ -99,10 +137,12 @@ async function uploadOne(blob) {
 // load quickly *and* look sharp instead of picking one or the other. A
 // short gap between the two keeps a big batch further from ImgBB's
 // per-minute rate limit now that every photo is two requests, not one.
-export async function uploadToImgBB(variants) {
-  const thumbUrl = await uploadOne(variants.thumb);
+// Both requests are retried patiently (see uploadOneRetrying) so a rate
+// limit mid-batch pauses and resumes instead of dropping the photo.
+export async function uploadToImgBB(variants, onRetry) {
+  const thumbUrl = await uploadOneRetrying(variants.thumb, onRetry);
   await sleep(150);
-  const url = await uploadOne(variants.display);
+  const url = await uploadOneRetrying(variants.display, onRetry);
   return { url, thumbUrl };
 }
 
