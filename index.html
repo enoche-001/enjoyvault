@@ -18,8 +18,75 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="ENJOY Vault">
 <script>if ('serviceWorker' in navigator) { navigator.serviceWorker.register('sw.js').catch(() => {}); }</script>
+<style>
+  /* ---------- Splash screen (index.html only) ----------
+     A quick animated intro that plays while the login card underneath is
+     already fully rendered and ready — it never waits on anything, it just
+     covers the screen for a beat then fades. Minimum 700ms so the animation
+     reads as intentional, and a 1.6s hard cap (see script below) so a slow
+     network can never turn it into a stall. */
+  .jana-splash{
+    position:fixed; inset:0; z-index:9999;
+    display:flex; align-items:center; justify-content:center;
+    background:linear-gradient(160deg, #F3F1EC 0%, #E8F6FB 100%);
+    transition:opacity .4s ease, visibility .4s ease;
+  }
+  .jana-splash.jana-splash-hide{ opacity:0; visibility:hidden; pointer-events:none; }
+  .jana-splash-inner{
+    display:flex; flex-direction:column; align-items:center; gap:12px;
+    animation:janaSplashRise .6s cubic-bezier(.22,1,.36,1) both;
+  }
+  @keyframes janaSplashRise{ from{ opacity:0; transform:translateY(14px) scale(.94); } to{ opacity:1; transform:none; } }
+  .jana-splash-logo-wrap{ position:relative; width:104px; height:104px; display:flex; align-items:center; justify-content:center; }
+  .jana-splash-logo{ width:74px; height:74px; object-fit:contain; position:relative; z-index:2; animation:janaLogoPulse 1.6s ease-in-out infinite; }
+  @keyframes janaLogoPulse{ 0%,100%{ transform:scale(1); } 50%{ transform:scale(1.07); } }
+  .jana-splash-ring, .jana-splash-ring2{ position:absolute; inset:0; border-radius:50%; border:2px solid rgba(27,171,224,0.35); animation:janaRingPulse 1.6s ease-out infinite; }
+  .jana-splash-ring2{ animation-delay:.55s; }
+  @keyframes janaRingPulse{ 0%{ transform:scale(.65); opacity:.9; } 100%{ transform:scale(1.4); opacity:0; } }
+  .jana-splash-name{ font-family:'Fraunces', serif; font-weight:600; font-size:22px; color:#111111; letter-spacing:.2px; }
+  .jana-splash-tagline{ font-family:'Manrope', sans-serif; font-size:13px; color:rgba(17,17,17,0.55); }
+  .jana-splash-heart{ display:inline-block; color:#E0527A; animation:janaHeartBeat 1.1s ease-in-out infinite; }
+  @keyframes janaHeartBeat{ 0%,100%{ transform:scale(1); } 25%{ transform:scale(1.28); } 40%{ transform:scale(1); } }
+</style>
 </head>
 <body>
+<div class="jana-splash" id="janaSplash" aria-hidden="true">
+  <div class="jana-splash-inner">
+    <div class="jana-splash-logo-wrap">
+      <span class="jana-splash-ring"></span>
+      <span class="jana-splash-ring2"></span>
+      <img src="icon-512.png" alt="" class="jana-splash-logo">
+    </div>
+    <div class="jana-splash-name">#ENJOY Vault</div>
+    <div class="jana-splash-tagline">made with <span class="jana-splash-heart">♥</span> just for you</div>
+  </div>
+</div>
+<script>
+  // Hides the splash after a short, fixed window — never tied to network
+  // or Firebase, so it can't turn into a stall. The login card underneath
+  // is already fully rendered the whole time; this is purely a visual veil.
+  (function () {
+    var MIN_MS = 700;   // let the animation read as intentional, not a flicker
+    var MAX_MS = 1600;  // hard cap — splash never blocks the login page longer than this
+    var start = Date.now();
+    var done = false;
+    function hide() {
+      if (done) return;
+      done = true;
+      var el = document.getElementById('janaSplash');
+      if (!el) return;
+      el.classList.add('jana-splash-hide');
+      setTimeout(function () { el.remove(); }, 420);
+    }
+    function reveal() {
+      var elapsed = Date.now() - start;
+      setTimeout(hide, Math.max(0, MIN_MS - elapsed));
+    }
+    if (document.readyState === 'complete') reveal();
+    else window.addEventListener('load', reveal);
+    setTimeout(hide, MAX_MS);
+  })();
+</script>
 <div class="center-screen">
   <div class="auth-card">
     <div class="mark">Private</div>
